@@ -263,12 +263,16 @@ def montar_html(semente: int, aba: str = "track") -> str:
 * {{ margin:0; padding:0; box-sizing:border-box;
      font-family:"DejaVu Sans Mono",ui-monospace,monospace;
      -webkit-font-smoothing:antialiased; }}
-body {{ width:{LARGURA}px; height:{ALTURA + RODAPE}px; background:#000; }}
+html, body {{ background:#000; }}
+body {{ min-width:{LARGURA}px; display:flex; justify-content:center;
+        align-items:flex-start; }}
+.moldura {{ width:{LARGURA}px; height:{ALTURA + RODAPE}px; flex:none; }}
 .tela {{ width:{LARGURA}px; height:{ALTURA}px; background:{C["fundo"]};
          position:relative; overflow:hidden; }}
 .painel {{ background:{C["painel"]}; border:1px solid {C["borda"]};
            border-radius:6px; }}
 </style></head><body>
+<div class="moldura">
 <div class="tela">
   <div style="height:{SEGURO_TOPO}px;display:flex;align-items:flex-end;
               justify-content:space-between;padding:0 28px 6px;
@@ -369,6 +373,7 @@ body {{ width:{LARGURA}px; height:{ALTURA + RODAPE}px; background:#000; }}
             color:#8A8AA0;text-align:center;border-top:1px solid #24243A">
   SIMULAÇÃO DESENHADA A PARTIR DO CÓDIGO — NÃO É O APP COMPILADO
 </div>
+</div>
 </body></html>"""
 
 
@@ -428,10 +433,10 @@ def escrever_png(caminho: str, img: bytearray, largura: int, altura: int, canais
 def main() -> None:
     semente = int(sys.argv[1]) if len(sys.argv) > 1 else 7
     aba = sys.argv[2] if len(sys.argv) > 2 else "track"
-    destino_html = "/tmp/previa_batutelli.html"
     bruto_png = "/tmp/previa_bruta.png"
-    destino_png = os.path.join(RAIZ, "docs",
-                               "previa.png" if aba == "track" else f"previa-{aba}.png")
+    base = "previa" if aba == "track" else f"previa-{aba}"
+    destino_png = os.path.join(RAIZ, "docs", base + ".png")
+    destino_html = os.path.join(RAIZ, "docs", base + ".html")
     os.makedirs(os.path.dirname(destino_png), exist_ok=True)
 
     with open(destino_html, "w", encoding="utf-8") as f:
@@ -458,7 +463,9 @@ def main() -> None:
     ultima = max(y for y in range(alvo)
                  if max(img[y * lb:(y + 1) * lb]) > 24)
     print(f"{os.path.relpath(destino_png, RAIZ)}  {largura}x{alvo}  "
-          f"{os.path.getsize(destino_png) / 1024:.0f} KB")
+          f"{os.path.getsize(destino_png) / 1024:.0f} KB  ·  "
+          f"{os.path.relpath(destino_html, RAIZ)}  "
+          f"{os.path.getsize(destino_html) / 1024:.0f} KB")
     print(f"conteúdo até {ultima / ESCALA:.0f} pt de {ALTURA + RODAPE} — "
           f"tarja de aviso: {'presente' if ultima > ALTURA * ESCALA else 'AUSENTE'}")
 

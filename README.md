@@ -36,6 +36,10 @@ conferir composição e legibilidade — não provam nada sobre compilar.
 python3 Tools/render_previa.py [semente] [track|sorteio]
 ```
 
+Sai um `.png` e o `.html` que o gerou, lado a lado em `docs/`. O HTML é
+autocontido — sem script, sem fonte externa, sem imagem — então abre direto no
+navegador e dá para inspecionar elemento por elemento.
+
 ## Como compilar
 
 ```
