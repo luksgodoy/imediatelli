@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-Gerador da biblioteca de samples do GrooveGary Mobile.
+Gerador da biblioteca de samples do Batutelli Mobile.
 
-Sintetiza por DSP as 8 faixas x 5 sons = 40 amostras usadas pelo app.
+Sintetiza por DSP as 10 tracks x 5 sons = 50 amostras usadas pelo app.
+As tracks sao as mesmas do Batutelli (VST3/AU): BD1, BD2, SD, CP, CH, OH,
+TT, RS, PC e LP.
 Nenhum audio de terceiros e usado: tudo aqui e gerado a partir de
 osciladores, ruido e filtros, entao a biblioteca inteira e propria e
 livre de licenca.
@@ -11,8 +13,8 @@ Uso:
     python3 Tools/gerar_samples.py
 
 Saidas:
-    GrooveGaryMobile/Samples/*.wav          amostras (16-bit, 44.1 kHz, mono)
-    GrooveGaryMobile/Model/CatalogoGerado.swift   catalogo Swift correspondente
+    Batutelli/Samples/*.wav          amostras (16-bit, 44.1 kHz, mono)
+    Batutelli/Model/CatalogoGerado.swift   catalogo Swift correspondente
 
 O catalogo Swift e gerado a partir da MESMA tabela que gera os arquivos,
 de forma que nome de arquivo e entrada de catalogo nunca saem de sincronia.
@@ -29,8 +31,8 @@ import numpy as np
 
 SR = 44100
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIR_SAMPLES = os.path.join(RAIZ, "GrooveGaryMobile", "Samples")
-DIR_CATALOGO = os.path.join(RAIZ, "GrooveGaryMobile", "Model")
+DIR_SAMPLES = os.path.join(RAIZ, "Batutelli", "Samples")
+DIR_CATALOGO = os.path.join(RAIZ, "Batutelli", "Model")
 
 rng = np.random.default_rng(20260728)  # semente fixa: build reproduzivel
 
@@ -228,6 +230,62 @@ def prato(dur, dec, f_corte, transpor=1.0, ruido_mix=0.35, reverso=False):
     return x[::-1].copy() if reverso else x
 
 
+def aro(dur, f_tom, dec, f_banda, q, mistura_tom=0.45):
+    """Aro / rimshot / cross-stick: estalo curto de madeira com um tom junto."""
+    tom = seno(np.full(n_amostras(dur), f_tom))
+    corpo = passa_banda(ruido(dur), f_banda, q)
+    return (tom * mistura_tom + corpo * (1 - mistura_tom)) * env_exp(dur, dec)
+
+
+def sino(dur, f_a, f_b, dec, f_banda, q=1.4):
+    """Cowbell e agogô: duas ondas quadradas desafinadas passadas por banda."""
+    par = (quadrada(f_a, dur) + quadrada(f_b, dur)) * 0.5
+    return passa_banda(par, f_banda, q) * env_exp(dur, dec)
+
+
+def membrana(dur, f0, f1, dec_pitch, dec_amp, pele=0.22, f_pele=2600):
+    """Conga, tamborim: membrana afinada, com mais pele que um tom de bateria."""
+    corpo = seno(varredura(dur, f0, f1, dec_pitch)) * env_exp(dur, dec_amp)
+    estalo = passa_banda(ruido(dur), f_pele, 1.5) * env_exp(dur, 0.012) * pele
+    return corpo + estalo
+
+
+def chocalho(dur, dec, f_corte, ataque=0.010):
+    """Chocalho: ruído agudo com ataque suave, não instantâneo."""
+    return passa_alta(ruido(dur), f_corte) * env_exp(dur, dec, ataque=ataque)
+
+
+def vinil(dur):
+    """Chiado de vinil com estalos esparsos."""
+    base = passa_banda(ruido(dur), 2200, 0.6) * 0.35
+    estalos = np.zeros(n_amostras(dur))
+    for pos in rng.integers(0, n_amostras(dur) - 200, 14):
+        env = env_exp(0.004, 0.0008)
+        estalos[pos:pos + len(env)] += rng.uniform(-1, 1, len(env)) * env
+    return (base + estalos) * env_exp(dur, dur * 0.45, ataque=0.004)
+
+
+def subida(dur):
+    """Riser: ruído filtrado subindo, com envelope crescente."""
+    t = tempo(dur)
+    x = ruido(dur)
+    # varredura de corte feita por partes: um biquad por bloco de 20 ms
+    passo = n_amostras(0.02)
+    saida = np.zeros_like(x)
+    for i in range(0, len(x), passo):
+        fim = min(i + passo, len(x))
+        f = 300 * (1 - i / len(x)) + 9000 * (i / len(x))
+        saida[i:fim] = passa_alta(x[i:fim], f)
+    return saida * (t / max(t[-1], 1e-9)) ** 1.6
+
+
+def impacto(dur):
+    """Baque grave com cauda de ruído: acento de virada."""
+    grave = seno(varredura(dur, 150, 38, 0.09)) * env_exp(dur, 0.42)
+    corpo = passa_baixa(ruido(dur), 900) * env_exp(dur, 0.28) * 0.5
+    return saturar(grave + corpo, 1.8)
+
+
 # ---------------------------------------------------------------------------
 # Catalogo: 8 faixas x 5 sons
 # ---------------------------------------------------------------------------
@@ -235,9 +293,7 @@ def prato(dur, dec, f_corte, transpor=1.0, ruido_mix=0.35, reverso=False):
 
 FAIXAS = [
     {
-        "id": "bumbo",
-        "nome": "Bumbo",
-        "cor": "lime",
+        "id": "bd1", "codigo": "BD1", "nome": "BUMBO 1", "cor": "0xEB4F98",
         "sons": [
             ("redondo",  "Redondo",  lambda: bumbo(0.70, 120, 48, 0.035, 0.45, 0.15)),
             ("seco",     "Seco",     lambda: bumbo(0.30, 145, 55, 0.020, 0.16, 0.28)),
@@ -247,9 +303,19 @@ FAIXAS = [
         ],
     },
     {
-        "id": "caixa",
-        "nome": "Caixa",
-        "cor": "mint",
+        # O segundo bumbo existe para conversar com o primeiro: mais curto e
+        # mais leve, para caber nos vãos sem embolar o grave.
+        "id": "bd2", "codigo": "BD2", "nome": "BUMBO 2", "cor": "0xED74B3",
+        "sons": [
+            ("curto",      "Curto",      lambda: bumbo(0.22, 132, 58, 0.018, 0.11, 0.20)),
+            ("fantasma",   "Fantasma",   lambda: bumbo(0.18, 105, 50, 0.022, 0.08, 0.06)),
+            ("distorcido", "Distorcido", lambda: bumbo(0.40, 160, 60, 0.020, 0.24, 0.30, drive=5.5)),
+            ("alto",       "Alto",       lambda: bumbo(0.34, 210, 78, 0.016, 0.20, 0.34)),
+            ("clique",     "Clique",     lambda: bumbo(0.14, 240, 90, 0.010, 0.06, 0.75)),
+        ],
+    },
+    {
+        "id": "sd", "codigo": "SD", "nome": "CAIXA", "cor": "0xEE8139",
         "sons": [
             ("classica", "Clássica", lambda: caixa(0.35, 185, 330, 0.055, 0.13, 2400, 0.85, 0.55)),
             ("aguda",    "Aguda",    lambda: caixa(0.26, 255, 430, 0.035, 0.09, 3600, 1.10, 0.62)),
@@ -259,33 +325,7 @@ FAIXAS = [
         ],
     },
     {
-        "id": "chimbal_fechado",
-        "nome": "Chimbal Fechado",
-        "cor": "lime",
-        "sons": [
-            ("curto",     "Curto",     lambda: chimbal(0.10, 0.020, 8200)),
-            ("apertado",  "Apertado",  lambda: chimbal(0.07, 0.013, 9500)),
-            ("metalico",  "Metálico",  lambda: chimbal(0.13, 0.028, 6800, transpor=1.18)),
-            ("suave",     "Suave",     lambda: chimbal(0.12, 0.026, 7000, transpor=0.92)),
-            ("sujo",      "Sujo",      lambda: chimbal(0.11, 0.024, 7600, sujeira=0.55)),
-        ],
-    },
-    {
-        "id": "chimbal_aberto",
-        "nome": "Chimbal Aberto",
-        "cor": "mint",
-        "sons": [
-            ("longo",    "Longo",    lambda: chimbal(0.85, 0.30, 7600)),
-            ("medio",    "Médio",    lambda: chimbal(0.50, 0.16, 8000)),
-            ("brilhante","Brilhante",lambda: chimbal(0.62, 0.21, 9800, transpor=1.25)),
-            ("escuro",   "Escuro",   lambda: chimbal(0.70, 0.24, 5600, transpor=0.85)),
-            ("meio",     "Meio Aberto", lambda: chimbal(0.28, 0.085, 8400)),
-        ],
-    },
-    {
-        "id": "palma",
-        "nome": "Palma",
-        "cor": "lime",
+        "id": "cp", "codigo": "CP", "nome": "PALMA", "cor": "0xF8D45D",
         "sons": [
             ("simples",  "Simples",  lambda: palma(0.38, 3, 0.011, 0.006, 0.075, 1800, 1.1)),
             ("dupla",    "Dupla",    lambda: palma(0.42, 5, 0.013, 0.005, 0.085, 2000, 1.3)),
@@ -295,54 +335,76 @@ FAIXAS = [
         ],
     },
     {
-        "id": "tom",
-        "nome": "Tom",
-        "cor": "mint",
+        "id": "ch", "codigo": "CH", "nome": "CHIMBAL FECH", "cor": "0x915FF6",
         "sons": [
-            ("grave",      "Grave",      lambda: tom_tom(0.75, 165,  92, 0.070, 0.32)),
-            ("medio",      "Médio",      lambda: tom_tom(0.60, 235, 132, 0.060, 0.26)),
-            ("agudo",      "Agudo",      lambda: tom_tom(0.48, 330, 190, 0.050, 0.20)),
-            ("surdo",      "Surdo",      lambda: tom_tom(1.05, 120,  62, 0.090, 0.45)),
-            ("sintetico",  "Sintético",  lambda: tom_tom(0.55, 420, 105, 0.110, 0.24, ruido_mix=0.0)),
+            ("curto",    "Curto",    lambda: chimbal(0.10, 0.020, 8200)),
+            ("apertado", "Apertado", lambda: chimbal(0.07, 0.013, 9500)),
+            ("metalico", "Metálico", lambda: chimbal(0.13, 0.028, 6800, transpor=1.18)),
+            ("suave",    "Suave",    lambda: chimbal(0.12, 0.026, 7000, transpor=0.92)),
+            ("sujo",     "Sujo",     lambda: chimbal(0.11, 0.024, 7600, sujeira=0.55)),
         ],
     },
     {
-        "id": "percussao",
-        "nome": "Percussão",
-        "cor": "lime",
+        "id": "oh", "codigo": "OH", "nome": "CHIMBAL ABER", "cor": "0xB28EF8",
         "sons": [
-            ("cowbell", "Cowbell", lambda: passa_banda(
-                (quadrada(540.0, 0.40) + quadrada(800.0, 0.40)) * 0.5, 2400, 1.4) * env_exp(0.40, 0.13)),
-            ("clave",   "Clave",   lambda: seno(np.full(n_amostras(0.14), 2450.0)) * env_exp(0.14, 0.026)),
-            ("rim",     "Rim",     lambda: (passa_banda(ruido(0.10), 3200, 2.2) * 0.6
-                                            + seno(np.full(n_amostras(0.10), 1720.0)) * 0.4) * env_exp(0.10, 0.017)),
-            ("shaker",  "Shaker",  lambda: passa_alta(ruido(0.22), 6200) * env_exp(0.22, 0.045, ataque=0.012)),
-            ("bloco",   "Bloco",   lambda: (seno(np.full(n_amostras(0.13), 1180.0)) * 0.7
-                                            + passa_banda(ruido(0.13), 2600, 1.8) * 0.3) * env_exp(0.13, 0.022)),
+            ("longo",     "Longo",     lambda: chimbal(0.85, 0.30, 7600)),
+            ("medio",     "Médio",     lambda: chimbal(0.50, 0.16, 8000)),
+            ("brilhante", "Brilhante", lambda: chimbal(0.62, 0.21, 9800, transpor=1.25)),
+            ("escuro",    "Escuro",    lambda: chimbal(0.70, 0.24, 5600, transpor=0.85)),
+            ("meio",      "Meio",      lambda: chimbal(0.28, 0.085, 8400)),
         ],
     },
     {
-        "id": "prato",
-        "nome": "Prato",
-        "cor": "mint",
+        "id": "tt", "codigo": "TT", "nome": "TOM", "cor": "0xE24C3C",
         "sons": [
-            ("crash",   "Crash",   lambda: prato(2.00, 0.62, 5200)),
-            ("ride",    "Ride",    lambda: prato(1.60, 0.50, 6400, transpor=1.12, ruido_mix=0.18)),
-            ("splash",  "Splash",  lambda: prato(0.80, 0.24, 7200, transpor=1.35)),
-            ("china",   "China",   lambda: prato(1.40, 0.42, 4200, transpor=0.88, ruido_mix=0.55)),
+            ("grave",     "Grave",     lambda: tom_tom(0.75, 165,  92, 0.070, 0.32)),
+            ("medio",     "Médio",     lambda: tom_tom(0.60, 235, 132, 0.060, 0.26)),
+            ("agudo",     "Agudo",     lambda: tom_tom(0.48, 330, 190, 0.050, 0.20)),
+            ("surdo",     "Surdo",     lambda: tom_tom(1.05, 120,  62, 0.090, 0.45)),
+            ("sintetico", "Sintético", lambda: tom_tom(0.55, 420, 105, 0.110, 0.24, ruido_mix=0.0)),
+        ],
+    },
+    {
+        "id": "rs", "codigo": "RS", "nome": "ARO", "cor": "0x5C8AF7",
+        "sons": [
+            ("rimshot", "Rimshot", lambda: aro(0.10, 1720, 0.017, 3200, 2.2)),
+            ("clave",   "Clave",   lambda: aro(0.14, 2450, 0.026, 2600, 3.0, mistura_tom=0.85)),
+            ("bloco",   "Bloco",   lambda: aro(0.13, 1180, 0.022, 2600, 1.8, mistura_tom=0.70)),
+            ("cruzado", "Cruzado", lambda: aro(0.08,  900, 0.013, 4200, 2.6, mistura_tom=0.30)),
+            ("metal",   "Metal",   lambda: aro(0.16, 3100, 0.030, 5200, 3.4, mistura_tom=0.55)),
+        ],
+    },
+    {
+        "id": "pc", "codigo": "PC", "nome": "PERCUSSAO", "cor": "0x71E5EE",
+        "sons": [
+            ("cowbell",  "Cowbell",  lambda: sino(0.40, 540, 800, 0.13, 2400)),
+            ("agogo",    "Agogô",    lambda: sino(0.30, 780, 1170, 0.10, 3200, q=1.8)),
+            ("chocalho", "Chocalho", lambda: chocalho(0.22, 0.045, 6200)),
+            ("conga",    "Conga",    lambda: membrana(0.40, 300, 205, 0.055, 0.16)),
+            ("tamborim", "Tamborim", lambda: membrana(0.16, 620, 430, 0.030, 0.055, pele=0.40, f_pele=4200)),
+        ],
+    },
+    {
+        # No VST esta linha recebe um loop. Aqui o kit é todo de disparo único,
+        # então ela virou a track de textura e acento: o que ela toca são
+        # camadas de ambiente, não um loop sincronizado ao andamento.
+        "id": "lp", "codigo": "LP", "nome": "TEXTURA", "cor": "0x84E059",
+        "sons": [
+            ("vinil",   "Vinil",   lambda: vinil(0.70)),
             ("reverso", "Reverso", lambda: prato(1.20, 0.40, 5200, reverso=True)),
+            ("subida",  "Subida",  lambda: subida(0.90)),
+            ("ruido",   "Ruído",   lambda: passa_banda(ruido(0.30), 1400, 0.7) * env_exp(0.30, 0.075)),
+            ("impacto", "Impacto", lambda: impacto(0.95)),
         ],
     },
 ]
-
-
 # ---------------------------------------------------------------------------
 # Geracao
 # ---------------------------------------------------------------------------
 
 CABECALHO_SWIFT = """\
 //  CatalogoGerado.swift
-//  GrooveGary Mobile
+//  Batutelli Mobile
 //
 //  ARQUIVO GERADO AUTOMATICAMENTE — não edite à mão.
 //  Origem: Tools/gerar_samples.py  (rode `python3 Tools/gerar_samples.py`)
@@ -354,7 +416,8 @@ import Foundation
 
 extension CatalogoDeSamples {
 
-    /// As 8 faixas do GrooveGary Mobile, cada uma com 5 sons pré-carregados.
+    /// As 10 tracks do Batutelli Mobile, cada uma com 5 sons pré-carregados.
+    /// Códigos, nomes e cores vêm da versão VST3/AU.
     static let faixasPadrao: [FaixaCatalogo] = [
 """
 
@@ -368,12 +431,13 @@ def main() -> None:
     total_bytes = 0
 
     for indice_faixa, faixa in enumerate(FAIXAS):
-        print(f"\n[{faixa['nome']}]")
+        print(f"\n[{faixa['codigo']} — {faixa['nome']}]")
         linhas.append("        FaixaCatalogo(")
         linhas.append(f'            id: "{faixa["id"]}",')
+        linhas.append(f'            codigo: "{faixa["codigo"]}",')
         linhas.append(f'            nome: "{faixa["nome"]}",')
         linhas.append(f"            indice: {indice_faixa},")
-        linhas.append(f'            cor: .{faixa["cor"]},')
+        linhas.append(f'            cor: {faixa["cor"]},')
         linhas.append("            sons: [")
 
         for id_som, rotulo, fabrica in faixa["sons"]:
@@ -402,7 +466,7 @@ def main() -> None:
     n_faixas = len(FAIXAS)
     n_sons = sum(len(f["sons"]) for f in FAIXAS)
     print(
-        f"\n{n_faixas} faixas x {n_sons // n_faixas} sons = {n_sons} amostras"
+        f"\n{n_faixas} tracks x {n_sons // n_faixas} sons = {n_sons} amostras"
         f"  |  {total_amostras / SR:.1f}s de audio  |  {total_bytes / 1024 / 1024:.2f} MB"
     )
     print(f"Catalogo Swift: {os.path.relpath(caminho_swift, RAIZ)}")

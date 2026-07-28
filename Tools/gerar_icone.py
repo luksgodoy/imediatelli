@@ -2,8 +2,8 @@
 """
 Gera o ícone do app (1024x1024) sem depender de biblioteca de imagem.
 
-O desenho é a própria grade do sequenciador: quatro linhas (prato, chimbal,
-caixa, bumbo) com um padrao aceso, nas cores da 294 Records.
+O desenho é a própria grade do sequenciador: quatro linhas (textura, chimbal,
+caixa, bumbo) com um padrao aceso, nas cores do Batutelli.
 
 Uso:
     python3 Tools/gerar_icone.py
@@ -20,22 +20,26 @@ import numpy as np
 LADO = 1024
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DESTINO = os.path.join(
-    RAIZ, "GrooveGaryMobile", "Assets.xcassets", "AppIcon.appiconset", "AppIcon-1024.png"
+    RAIZ, "Batutelli", "Assets.xcassets", "AppIcon.appiconset", "AppIcon-1024.png"
 )
 
-FUNDO_TOPO = (0x1C, 0x1C, 0x2B)
-FUNDO_BASE = (0x0E, 0x0E, 0x17)
+FUNDO_TOPO = (0x19, 0x19, 0x25)
+FUNDO_BASE = (0x0D, 0x0D, 0x15)
 APAGADO = (0x24, 0x24, 0x3A)
-LIME = (0xE2, 0xFF, 0x6B)
-MINT = (0x00, 0xFF, 0xC3)
+# Cores das tracks, amostradas da tela do plugin.
+VERDE  = (0x84, 0xE0, 0x59)   # LP  textura
+ROXO   = (0x91, 0x5F, 0xF6)   # CH  chimbal fechado
+LARANJA = (0xEE, 0x81, 0x39)  # SD  caixa
+ROSA   = (0xEB, 0x4F, 0x98)   # BD1 bumbo
 
-# Quatro linhas de quatro passos. 0 = apagado, 1 = mint, 2 = lime.
+# Quatro linhas de quatro passos. 0 = apagado.
 PADRAO = [
-    [1, 0, 0, 0],   # prato
-    [1, 1, 1, 1],   # chimbal
-    [0, 2, 0, 2],   # caixa
-    [2, 2, 2, 2],   # bumbo
+    [1, 0, 0, 0],   # textura, só na cabeça
+    [2, 2, 2, 2],   # chimbal nas colcheias
+    [0, 3, 0, 3],   # caixa no contratempo
+    [4, 4, 4, 4],   # bumbo
 ]
+CORES = {0: APAGADO, 1: VERDE, 2: ROXO, 3: LARANJA, 4: ROSA}
 
 
 def escrever_png(caminho: str, rgb: np.ndarray) -> None:
@@ -90,7 +94,7 @@ def main() -> None:
             alfa = mascara_de_retangulo_arredondado(
                 x0, y0, x0 + largura_celula, y0 + altura_celula, raio, xx, yy
             )
-            cor = {0: APAGADO, 1: MINT, 2: LIME}[valor]
+            cor = CORES[valor]
             for c in range(3):
                 imagem[:, :, c] = imagem[:, :, c] * (1 - alfa) + cor[c] * alfa
 
