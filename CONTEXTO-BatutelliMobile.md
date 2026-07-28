@@ -159,8 +159,17 @@ longo medido por tempo dentro do próprio `DragGesture`, porque um
   centroides coerentes (BD1 473 Hz médio, BD2 717, SD 5,7 k, CH/OH 12,6 k,
   TT 268, PC de 809 Hz a 13,5 k).
 - `testar_sequenciador.py`, `testar_gerador.py`, `testar_mixagem.py`: todos passam.
-- Referências cruzadas do Swift auditadas por script.
-- **O projeto NÃO foi compilado.** Não há Xcode nem Swift neste ambiente.
+- `conferir_chamadas.py`: 296 chamadas a tipos próprios conferidas contra as
+  declarações, sem divergência. O conferidor foi validado ao contrário —
+  injetando um rótulo trocado e um argumento obrigatório omitido, ele acusa
+  os dois.
+- **O projeto NÃO foi compilado.** Não há Xcode nem Swift neste ambiente, e o
+  toolchain do Swift para Linux não é alcançável: `download.swift.org` está
+  barrado pela política do proxy, o Swift não existe nos repositórios do Ubuntu
+  e as releases do GitHub do projeto Swift não trazem binário para Linux.
+  Ainda que houvesse toolchain, só os arquivos que dependem apenas de
+  `Foundation` (Padrao, GeradorDePadroes, CatalogoDeSamples) compilariam —
+  SwiftUI e AVFoundation não existem fora do SDK da Apple.
 
 ## Próximos passos / ideias deferidas
 

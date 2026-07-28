@@ -137,7 +137,14 @@ sensível foi portada para Python e **executada de verdade**:
 python3 Tools/testar_sequenciador.py   # relógio, swing, desvio, terminação
 python3 Tools/testar_gerador.py        # estatística de 400 sorteios por caso
 python3 Tools/testar_mixagem.py        # pico do barramento com os WAVs reais
+python3 Tools/conferir_chamadas.py     # rótulos e aridade das chamadas Swift
 ```
+
+`conferir_chamadas.py` não é um compilador e não tenta ser. Ele confere as 296
+chamadas a tipos do próprio projeto contra as declarações — rótulo, ordem e
+obrigatoriedade dos argumentos, que é onde Swift escrito à mão costuma quebrar.
+Tipo de argumento, SwiftUI, AVFoundation, inferência e result builders ficam de
+fora: só o Xcode responde por eles.
 
 O que eles já pegaram:
 
