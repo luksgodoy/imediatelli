@@ -16,7 +16,9 @@ struct PainelDeSorteio: View {
     @ObservedObject var modelo: ModeloDoApp
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        // Com indicador: o painel é mais alto que a área, e sem a barra
+        // ninguém descobre que há mais controle abaixo.
+        ScrollView(.vertical, showsIndicators: true) {
             VStack(spacing: 10) {
                 modeloDeGroove
 

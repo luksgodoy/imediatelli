@@ -40,7 +40,14 @@ struct TelaPrincipal: View {
                             case .sorteio: PainelDeSorteio(modelo: modelo)
                             }
                         }
-                        .frame(height: 148)
+                        // Altura por aba, não uma só para as duas. TRACK ocupa
+                        // exatamente 124 (cabeçalho, pílulas e três
+                        // deslizantes); reservar mais tirava altura da grade
+                        // sem dar nada em troca. SORTEIO tem nove controles e
+                        // rola de qualquer jeito, mas com 124 apareciam só dois
+                        // — 168 mostra o suficiente para o painel se explicar.
+                        // As duas coisas só ficaram visíveis na prévia.
+                        .frame(height: aba == .track ? 124 : 168)
                     }
                 }
 

@@ -9,7 +9,7 @@
 //    velocidade    altura do bloco dentro da linha — forte enche, fraco é uma
 //                  tira baixa. É o mesmo código visual do VST.
 //    sub-batidas   o bloco vira listras verticais, uma por batida
-//    passo tocando o cursor risca a coluna inteira
+//    passo tocando a coluna inteira ganha um realce ciano por cima
 //
 //  Interação:
 //    toque         percorre calado → forte → médio → fraco → calado
@@ -183,9 +183,12 @@ struct GradeDePassos: View {
                 .padding(1)
             }
         }
+        // O cursor é um realce da coluna, não um contorno por célula. Com 10
+        // tracks, contornar cada uma virava uma escada de caixas vazias que
+        // competia com o próprio padrão — só deu para ver isso na prévia.
         .overlay(
             RoundedRectangle(cornerRadius: Tema.raio - 2, style: .continuous)
-                .stroke(noCursor ? Tema.ciano.opacity(0.85) : Color.clear, lineWidth: 1.2)
+                .fill(noCursor ? Tema.ciano.opacity(0.15) : Color.clear)
         )
         .opacity(modelo.faixaEstaSoando(indice) ? 1 : 0.3)
         .accessibilityLabel("\(faixa.codigo), passo \(passo + 1)")

@@ -19,6 +19,23 @@ celular:
   único, então ela virou a track de **textura** — vinil, reverso, subida,
   ruído, impacto. Não é um loop sincronizado ao andamento.
 
+## Como ela é
+
+<p>
+<img src="docs/previa.png" width="270" alt="Aba TRACK">
+<img src="docs/previa-sorteio.png" width="270" alt="Aba SORTEIO">
+</p>
+
+**As duas imagens são simulação, não screenshot do app compilado.** São
+desenhadas por `Tools/render_previa.py`, que lê a paleta de `UI/Tema.swift`, as
+tracks e os sons de `Model/CatalogoGerado.swift`, as medidas das views, e
+alimenta a grade com um padrão saído do gerador de verdade. Servem para
+conferir composição e legibilidade — não provam nada sobre compilar.
+
+```
+python3 Tools/render_previa.py [semente] [track|sorteio]
+```
+
 ## Como compilar
 
 ```
