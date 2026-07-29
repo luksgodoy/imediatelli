@@ -67,23 +67,78 @@ iPhone. Depois **⌘R**.
 
 O simulador não precisa de conta nem de assinatura. É por onde começar.
 
-## 4. Compilar no seu iPhone
+## 4. Instalar no seu iPhone
 
-1. Ligue o iPhone no Mac pelo cabo e confie no computador.
-2. No Xcode: **Batutelli** (o alvo, na barra lateral) → aba **Signing &
-   Capabilities**.
-3. Marque **Automatically manage signing**.
-4. Em **Team**, escolha o seu Apple ID. Se não aparecer nenhum:
-   **Xcode → Settings → Accounts → +** e entre com o Apple ID.
-5. O **Bundle Identifier** está como `com.lucas.batutelli`. Com conta gratuita
-   o Xcode pode reclamar que já existe; troque para algo seu, por exemplo
-   `com.seunome.batutelli`.
-6. Escolha o iPhone no topo da janela e **⌘R**.
-7. Na primeira vez o iPhone bloqueia o app. No aparelho:
-   **Ajustes → Geral → VPN e Gerenciamento de Dispositivo** → seu Apple ID →
-   **Confiar**.
+### 4.1 Ligar o Modo de Desenvolvedor no iPhone
 
-Com conta gratuita o app expira em 7 dias e precisa ser reinstalado pelo Xcode.
+Sem isso o iPhone nem aparece na lista do Xcode. Exige reiniciar, então é o
+primeiro passo.
+
+1. Ligue o iPhone no Mac pelo cabo.
+2. **Desbloqueie o iPhone.** Vai aparecer "Confiar neste computador?" — toque
+   em **Confiar** e digite a senha do aparelho.
+3. No iPhone: **Ajustes → Privacidade e Segurança** → role até o fim →
+   **Modo de Desenvolvedor** → ligue.
+   - Se essa opção não aparecer, ela só surge depois que o Mac tenta instalar
+     alguma coisa uma vez. Faça os passos 4.2 a 4.5, tente rodar, e volte aqui.
+4. O iPhone pede para reiniciar. Reinicie.
+5. Depois de ligar, ele pergunta se quer mesmo ativar o Modo de
+   Desenvolvedor — toque em **Ativar** e digite a senha.
+
+### 4.2 Colocar seu Apple ID no Xcode
+
+No Xcode: **Xcode → Settings** (⌘,) → aba **Accounts** → botão **+** no canto
+inferior esquerdo → **Apple ID** → entre com o seu.
+
+Serve o Apple ID comum, sem pagar nada. A conta paga (99 dólares por ano) só é
+necessária para publicar na App Store.
+
+### 4.3 Assinar o app
+
+1. Na barra lateral esquerda do Xcode, clique no ícone azul **Batutelli** (o
+   primeiro item, no topo).
+2. No painel do meio, em **TARGETS**, clique em **Batutelli**.
+3. Abra a aba **Signing & Capabilities**.
+4. Marque **Automatically manage signing**.
+5. Em **Team**, escolha o seu Apple ID (vai aparecer como "Seu Nome
+   (Personal Team)").
+6. Se aparecer um erro vermelho dizendo que o bundle identifier não pôde ser
+   registrado, troque o campo **Bundle Identifier** de `com.lucas.batutelli`
+   para algo só seu, por exemplo `com.lucasgodoy.batutelli`. O erro some.
+
+### 4.4 Escolher o iPhone e rodar
+
+No topo da janela do Xcode, ao lado do nome **Batutelli**, tem um seletor de
+destino. Clique nele e escolha o seu iPhone pelo nome (ele fica listado acima
+dos simuladores).
+
+Aperte **⌘R**.
+
+### 4.5 Confiar no desenvolvedor
+
+Na primeira instalação o iPhone bloqueia o app com "Desenvolvedor não
+confiável". No aparelho:
+
+**Ajustes → Geral → VPN e Gerenciamento de Dispositivo** → toque no seu Apple
+ID → **Confiar**.
+
+Volte ao Xcode e aperte **⌘R** de novo. O app abre.
+
+### Validade
+
+Com Apple ID gratuito o app para de abrir depois de **7 dias**. Para renovar é
+só rodar ⌘R de novo pelo Xcode — não perde os padrões salvos.
+
+### Se o iPhone não aparecer na lista
+
+Em ordem, o que costuma ser:
+
+1. O iPhone está bloqueado — desbloqueie.
+2. Não confiou no computador — desconecte, reconecte, toque em **Confiar**.
+3. Modo de Desenvolvedor desligado — passo 4.1.
+4. iOS mais antigo que o mínimo do projeto (**iOS 17**). Confira em
+   **Ajustes → Geral → Sobre → Versão do Software**.
+5. Cabo só de energia, sem dados — troque de cabo.
 
 ## 5. Se der erro — como me mandar
 
