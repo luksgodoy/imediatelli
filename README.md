@@ -43,12 +43,20 @@ navegador e dá para inspecionar elemento por elemento.
 ## Como compilar
 
 ```
+git clone https://github.com/luksgodoy/imediatelli.git Batutelli
+cd Batutelli && git checkout claude/iphone-app-creation-ugzyih
 open Batutelli.xcodeproj
 ```
 
 Selecione um simulador ou o seu iPhone e rode (⌘R). Não há pacote a resolver,
 nem CocoaPods, nem Swift Package Manager. Para rodar no aparelho, defina o seu
 time em **Signing & Capabilities**.
+
+**Requer Xcode 16 ou mais novo** — o projeto usa grupo sincronizado com o
+sistema de arquivos, que versões anteriores não abrem.
+
+Passo a passo completo, incluindo assinatura e como mandar o erro de volta:
+[`docs/COMO-COMPILAR.md`](docs/COMO-COMPILAR.md).
 
 - Alvo mínimo: **iOS 17.0** · Bundle ID: `com.lucas.batutelli`
 - Retrato, tema escuro fixo
