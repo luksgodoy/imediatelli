@@ -193,5 +193,16 @@ O que eles já pegaram:
   Daí o limitador de joelho suave, que segura o pior caso em −0,00 dBFS
   mexendo em 0,3% das amostras do material normal.
 
-Estes testes cobrem a lógica, não o build: **o projeto ainda não foi compilado
-no Xcode.** É o primeiro passo ao abrir no Mac.
+Estes testes cobrem a lógica, não o build.
+
+**Compilação confirmada** em 28/07/2026: Xcode 26.6 (build 17F113), macOS 26.5,
+MacBook Air. `BUILD SUCCEEDED` na primeira tentativa, sem nenhum erro:
+
+```
+xcodebuild -scheme Batutelli -destination 'generic/platform=iOS' \
+  -configuration Debug CODE_SIGNING_ALLOWED=NO build
+```
+
+O que ainda **não** foi verificado é o comportamento em execução — se o áudio
+sai como pretendido, se o andamento se mantém, se há estalo. Compilar responde
+por tipos, não por som.

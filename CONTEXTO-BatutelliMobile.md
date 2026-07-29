@@ -6,7 +6,8 @@
 ## O que é
 
 App de iPhone autônomo (SwiftUI + AVAudioEngine, sem JUCE), versão mobile da
-caixa de ritmo Batutelli. Versão atual: **1.0**, ainda não compilada.
+caixa de ritmo Batutelli. Versão atual: **1.0**, compilando limpo, ainda não
+executada.
 
 ## De onde vieram as informações
 
@@ -163,13 +164,26 @@ longo medido por tempo dentro do próprio `DragGesture`, porque um
   declarações, sem divergência. O conferidor foi validado ao contrário —
   injetando um rótulo trocado e um argumento obrigatório omitido, ele acusa
   os dois.
-- **O projeto NÃO foi compilado.** Não há Xcode nem Swift neste ambiente, e o
-  toolchain do Swift para Linux não é alcançável: `download.swift.org` está
-  barrado pela política do proxy, o Swift não existe nos repositórios do Ubuntu
-  e as releases do GitHub do projeto Swift não trazem binário para Linux.
-  Ainda que houvesse toolchain, só os arquivos que dependem apenas de
-  `Foundation` (Padrao, GeradorDePadroes, CatalogoDeSamples) compilariam —
-  SwiftUI e AVFoundation não existem fora do SDK da Apple.
+- **Compilação confirmada** em 28/07/2026, no Mac do usuário: Xcode 26.6
+  (build 17F113), macOS 26.5, MacBook Air. `BUILD SUCCEEDED` na primeira
+  tentativa, sem erro, com:
+
+  ```
+  xcodebuild -scheme Batutelli -destination 'generic/platform=iOS' \
+    -configuration Debug CODE_SIGNING_ALLOWED=NO build
+  ```
+
+  Esse destino compila para iPhone real sem exigir runtime de simulador nem
+  conta Apple — é o caminho mais curto para arrancar os erros do compilador.
+
+  Nada disso foi compilado no ambiente Linux onde o app foi escrito: lá não há
+  Xcode, e o toolchain do Swift para Linux não é alcançável (`download.swift.org`
+  barrado pelo proxy, ausente nos repositórios do Ubuntu, sem binário Linux nas
+  releases do GitHub). Mesmo com toolchain, SwiftUI e AVFoundation não existem
+  fora do SDK da Apple.
+
+- **O app ainda NÃO foi executado.** Compilar responde por tipos, não por som:
+  o comportamento do sequenciador, do sorteio e do áudio segue sem confirmação.
 
 ## Próximos passos / ideias deferidas
 

@@ -1,8 +1,26 @@
 # Como compilar o Batutelli Mobile
 
-O app nunca foi compilado — foi escrito num ambiente Linux, sem Xcode. Este
-documento é o passo a passo para a primeira compilação no Mac, e o que mandar
-de volta se der erro.
+O app foi escrito num ambiente Linux, sem Xcode. A primeira compilação no Mac
+foi feita em **28/07/2026** e passou limpa: Xcode 26.6, macOS 26.5,
+`BUILD SUCCEEDED` sem nenhum erro.
+
+Este documento é o passo a passo para repetir, e o que mandar de volta se der
+erro.
+
+## Atalho: compilar sem simulador e sem assinatura
+
+O Xcode 26 não vem com runtime de simulador — são vários GB de download
+separado. Para só conferir se compila, dá para pular isso:
+
+```bash
+cd ~/Desktop/Batutelli
+xcodebuild -scheme Batutelli -destination 'generic/platform=iOS' \
+  -configuration Debug CODE_SIGNING_ALLOWED=NO build 2>&1 | tee /tmp/build.log | tail -30
+grep -E "error:|warning:" /tmp/build.log | head -40
+```
+
+Isso compila para iPhone de verdade, sem runtime de simulador e sem conta
+Apple. É o caminho mais curto para arrancar os erros do compilador.
 
 ## O que você precisa
 
