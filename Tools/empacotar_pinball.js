@@ -20,6 +20,16 @@ const RAIZ = path.join(__dirname, '..');
 const ORIGEM = path.join(RAIZ, 'Pinball');
 const DESTINO = path.join(RAIZ, 'docs', 'orbita294.html');
 
+// Segunda saída: a mesma página sem o esqueleto <html>/<head>/<body>, para
+// publicar como Artifact. O publicador embrulha o conteúdo no esqueleto dele,
+// então mandar o documento inteiro produziria HTML aninhado.
+//
+// Esta saída é o que resolve, de verdade, o "abre preto e não joga" no
+// iPhone: o pré-visualizador de anexos do iOS não executa JavaScript, e um
+// jogo que é só JavaScript não tem como aparecer ali. Com URL, abre no Safari
+// e roda.
+const DESTINO_ARTIFACT = path.join(RAIZ, 'docs', 'orbita294-artifact.html');
+
 const ARQUIVOS = ['fisica.js', 'mesa.js', 'desenho.js', 'som.js', 'jogo.js'];
 
 function principal() {
@@ -57,8 +67,21 @@ function principal() {
   fs.mkdirSync(path.dirname(DESTINO), { recursive: true });
   fs.writeFileSync(DESTINO, html);
 
+  // Versão para Artifact: só <title>, <style> e o conteúdo do <body>.
+  const titulo = html.match(/<title>[\s\S]*?<\/title>/);
+  const estilo = html.match(/<style>[\s\S]*?<\/style>/);
+  const corpo = html.match(/<body>([\s\S]*)<\/body>/);
+  if (!titulo || !estilo || !corpo) {
+    console.error('ERRO: index.html mudou de forma; nao achei title/style/body.');
+    process.exit(1);
+  }
+  fs.writeFileSync(DESTINO_ARTIFACT,
+                   titulo[0] + '\n' + estilo[0] + '\n' + corpo[1].trim() + '\n');
+
   const kb = (fs.statSync(DESTINO).size / 1024).toFixed(0);
-  console.log('docs/orbita294.html  ' + kb + ' kB, autossuficiente');
+  const kbA = (fs.statSync(DESTINO_ARTIFACT).size / 1024).toFixed(0);
+  console.log('docs/orbita294.html           ' + kb + ' kB, autossuficiente');
+  console.log('docs/orbita294-artifact.html  ' + kbA + ' kB, para publicar por URL');
 }
 
 principal();
