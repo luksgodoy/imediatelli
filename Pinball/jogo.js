@@ -25,6 +25,20 @@
   const PASSO = 1 / 120;
   const canvas = document.getElementById('mesa');
   const desenho = new D.Desenho(canvas);
+
+  // O tamanho na tela é calculado aqui, não por aspect-ratio no CSS: iOS
+  // anterior ao 15.4 não conhece aspect-ratio, e um jogo que abre preto num
+  // aparelho antigo é pior que um jogo feio em todos.
+  function redimensionar() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const escala = Math.min(w / D.TELA_LARGURA, h / D.TELA_ALTURA);
+    canvas.style.width = Math.floor(D.TELA_LARGURA * escala) + 'px';
+    canvas.style.height = Math.floor(D.TELA_ALTURA * escala) + 'px';
+  }
+  window.addEventListener('resize', redimensionar);
+  window.addEventListener('orientationchange', redimensionar);
+  redimensionar();
   const efeitos = new D.Efeitos();
   const som = new window.SomPinball.Som();
 
@@ -47,16 +61,16 @@
     som.evento(e);
     switch (e.tipo) {
       case 'cogumelo':
-        efeitos.faisca(e.x, e.y, 'rgba(255,200,110,ALFA)', e.forca);
+        efeitos.faisca(e.x, e.y, 'rgba(255,43,214,ALFA)', e.forca);
         efeitos.numero(e.x, e.y - 20, '+' + (M.PONTOS.cogumelo * jogo.multiplicador),
-                       'rgba(255,207,92,ALFA)');
+                       'rgba(255,230,0,ALFA)');
         efeitos.sacudir(1.2);
         break;
       case 'sling':
         efeitos.sacudir(1.6);
         break;
       case 'alvo':
-        efeitos.faisca(68, 362 + e.indice * 30, 'rgba(77,226,192,ALFA)', 200);
+        efeitos.faisca(68, 362 + e.indice * 30, 'rgba(57,255,20,ALFA)', 200);
         break;
       case 'banco_completo':
       case 'rolote_completo':
@@ -65,7 +79,7 @@
         break;
       case 'buraco':
         efeitos.faisca(jogo.mesa.buraco.x, jogo.mesa.buraco.y,
-                       'rgba(160,107,255,ALFA)', 300);
+                       'rgba(178,107,255,ALFA)', 300);
         break;
       case 'dreno':
         efeitos.sacudir(3);

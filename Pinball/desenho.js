@@ -7,6 +7,16 @@
 //  A mesa tem 400 × 780 em unidades próprias. O canvas recebe uma faixa de HUD
 //  em cima e a mesa embaixo; quem estica para o tamanho da tela é o CSS, então
 //  aqui dentro nada depende do aparelho.
+//
+//  ESTÉTICA: fliperama cyberpunk em pixel art. O truque que faz o "pixel" é
+//  um só: o canvas interno tem METADE da resolução lógica (PIX = 0.5) e o CSS
+//  estica com `image-rendering: pixelated`. Tudo o que se desenha — curvas,
+//  brilhos, texto — rasteriza em 200×438 e vira bloco ao ser ampliado 4–6×
+//  no celular. Não há sprite nenhum: é geometria desenhada grossa.
+//
+//  Por cima disso, scanlines de CRT (um padrão de 3 px repetido) e neon feito
+//  com shadowBlur. O blur do canvas ignora a transformação de escala, então
+//  os valores de brilho aqui estão em pixels do raster, não da mesa.
 
 'use strict';
 
@@ -16,30 +26,35 @@ const MESA_ALTURA = 780;
 const TELA_LARGURA = MESA_LARGURA;
 const TELA_ALTURA = HUD_ALTURA + MESA_ALTURA;
 
-// Paleta. Azul de fundo, âmbar para o que pontua, ciano para o que é estrutura.
+// Metade da resolução: o pixel de propósito.
+const PIX = 0.5;
+
+// Paleta neon sobre roxo quase preto. Poucas cores, cada uma com um papel:
+// ciano é estrutura, magenta é o que rebate, verde ácido é objetivo, amarelo
+// é prêmio, roxo é a doca.
 const COR = {
-  fundo1: '#05070f',
-  fundo2: '#0d1330',
-  vidro: 'rgba(120,180,255,0.05)',
-  moldura: '#2f4a7a',
-  molduraLuz: '#7fb2ff',
-  funil: '#24406e',
-  cogumelo: '#ff9f2e',
-  cogumeloLuz: '#ffe6b0',
-  sling: '#ff4d6d',
-  poste: '#9fb6d6',
-  alvo: '#4de2c0',
-  alvoApagado: '#1d3a45',
-  rolote: '#6f7fa8',
-  roloteAceso: '#ffe36e',
+  fundo0: '#030008',
+  ciano: '#00e5ff',
+  magenta: '#ff2bd6',
+  roxo: '#b26bff',
+  verde: '#39ff14',
+  amarelo: '#ffe600',
+  moldura: '#00e5ff',
+  funil: '#00b3cc',
+  sling: '#ff2bd6',
+  poste: '#7a6bd9',
+  alvo: '#39ff14',
+  alvoApagado: '#0f3517',
+  rolote: '#2b7d8f',
+  roloteAceso: '#ffe600',
   buraco: '#120a20',
-  buracoAro: '#a06bff',
-  flipper: '#e8eef8',
-  flipperBase: '#6f86b0',
-  bola: '#f2f6ff',
-  texto: '#cfe2ff',
-  textoFraco: '#5d76a8',
-  destaque: '#ffcf5c',
+  buracoAro: '#b26bff',
+  flipper: '#eafcff',
+  flipperBase: '#00e5ff',
+  bola: '#ffffff',
+  texto: '#d8f4ff',
+  textoFraco: '#44578c',
+  destaque: '#ffe600',
 };
 
 // ---------------------------------------------------------------------------
@@ -54,12 +69,14 @@ function gerarEstrelas() {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 4294967296;
   };
+  const tons = ['200,225,255', '0,229,255', '255,43,214'];
   const estrelas = [];
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 80; i++) {
     estrelas.push({
       x: proximo() * MESA_LARGURA,
       y: proximo() * MESA_ALTURA,
-      r: 0.4 + proximo() * 1.1,
+      r: 0.6 + proximo() * 1.4,
+      tom: tons[i % 3],
       brilho: 0.15 + proximo() * 0.5,
       fase: proximo() * Math.PI * 2,
     });
@@ -68,6 +85,10 @@ function gerarEstrelas() {
 }
 
 const ESTRELAS = gerarEstrelas();
+
+// Faixas do céu, de cima para baixo. Degradê em BANDAS discretas, não
+// contínuo: a banda é o que lê como era 16/32 bits.
+const BANDAS = ['#150433', '#100327', '#0b021d', '#070114', '#04010c'];
 
 // ---------------------------------------------------------------------------
 // Efeitos: faíscas e números que sobem. Vivem aqui, não no jogo, porque não
@@ -112,20 +133,38 @@ Efeitos.prototype.passo = function (dt) {
 function Desenho(canvas) {
   this.ctx = canvas.getContext('2d');
   this.canvas = canvas;
-  canvas.width = TELA_LARGURA;
-  canvas.height = TELA_ALTURA;
+  canvas.width = Math.round(TELA_LARGURA * PIX);
+  canvas.height = Math.round(TELA_ALTURA * PIX);
   this.tempo = 0;
   // Rastro da bola: as últimas posições. É o que dá leitura de velocidade
   // numa bola de 18 px que atravessa a tela em três quadros.
   this.rastros = new Map();
+
+  // Scanlines: um padrão de 1×3 com a terceira linha escura. Construído uma
+  // vez; aplicá-lo é um fillRect só por quadro.
+  const p = document.createElement('canvas');
+  p.width = 1; p.height = 3;
+  const pc = p.getContext('2d');
+  pc.fillStyle = 'rgba(0,0,0,0.30)';
+  pc.fillRect(0, 2, 1, 1);
+  this.scan = this.ctx.createPattern(p, 'repeat');
+}
+
+/// Fonte única do jogo. Monoespaçada e GRANDE de propósito: no raster de
+/// meia resolução uma fonte de 10 px viraria 5 px de verdade, e texto de
+/// 5 px não é pixel art, é mingau. O menor tamanho usado aqui é 14.
+function fonte(px) {
+  return 'bold ' + px + 'px ui-monospace, Menlo, Consolas, monospace';
 }
 
 Desenho.prototype.quadro = function (jogo, efeitos, dt) {
   const ctx = this.ctx;
   this.tempo += dt;
 
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, TELA_LARGURA, TELA_ALTURA);
+  ctx.setTransform(PIX, 0, 0, PIX, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = COR.fundo0;
+  ctx.fillRect(0, 0, TELA_LARGURA, TELA_ALTURA);
 
   this.hud(jogo);
 
@@ -139,6 +178,11 @@ Desenho.prototype.quadro = function (jogo, efeitos, dt) {
   this.efeitos(efeitos);
   this.mensagem(jogo);
   ctx.restore();
+
+  // CRT por cima de tudo, inclusive da HUD, em espaço do raster.
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = this.scan;
+  ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 };
 
 /// Contorno do tabuleiro: cúpula em cima, retângulo embaixo. É o mesmo
@@ -156,51 +200,59 @@ Desenho.prototype.contornoDaMesa = function () {
 
 Desenho.prototype.fundo = function () {
   const ctx = this.ctx;
-  ctx.fillStyle = '#03050b';
-  ctx.fillRect(0, 0, MESA_LARGURA, MESA_ALTURA);
 
   ctx.save();
   this.contornoDaMesa();
   ctx.clip();
 
-  const g = ctx.createLinearGradient(0, 0, 0, MESA_ALTURA);
-  g.addColorStop(0, COR.fundo2);
-  g.addColorStop(0.55, COR.fundo1);
-  g.addColorStop(1, '#0a0d1c');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, MESA_LARGURA, MESA_ALTURA);
+  // Céu em bandas.
+  const altura = MESA_ALTURA / BANDAS.length;
+  for (let i = 0; i < BANDAS.length; i++) {
+    ctx.fillStyle = BANDAS[i];
+    ctx.fillRect(0, i * altura, MESA_LARGURA, altura + 1);
+  }
+
+  // Grade de chão tron, bem apagada: estrutura sem disputar com a bola.
+  ctx.strokeStyle = 'rgba(0,229,255,0.06)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 40; x < MESA_LARGURA; x += 40) {
+    ctx.moveTo(x, 0); ctx.lineTo(x, MESA_ALTURA);
+  }
+  for (let y = 40; y < MESA_ALTURA; y += 40) {
+    ctx.moveTo(0, y); ctx.lineTo(MESA_LARGURA, y);
+  }
+  ctx.stroke();
 
   for (const e of ESTRELAS) {
     const p = e.brilho * (0.72 + 0.28 * Math.sin(this.tempo * 1.4 + e.fase));
-    ctx.fillStyle = 'rgba(200,225,255,' + p.toFixed(3) + ')';
-    ctx.beginPath();
-    ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.fillStyle = 'rgba(' + e.tom + ',' + p.toFixed(3) + ')';
+    ctx.fillRect(e.x, e.y, e.r * 2, e.r * 2);   // estrela QUADRADA: pixel
   }
 
   // Halo do ninho de cogumelos, para o olho achar o alvo principal.
   const halo = ctx.createRadialGradient(250, 272, 10, 250, 272, 130);
-  halo.addColorStop(0, 'rgba(255,159,46,0.10)');
-  halo.addColorStop(1, 'rgba(255,159,46,0)');
+  halo.addColorStop(0, 'rgba(255,43,214,0.10)');
+  halo.addColorStop(1, 'rgba(255,43,214,0)');
   ctx.fillStyle = halo;
   ctx.fillRect(100, 130, 300, 290);
 
   // Calha do lançador: um tom próprio, senão ela some no fundo e a barra de
   // força fica solta no vazio.
-  ctx.fillStyle = 'rgba(80,120,190,0.07)';
+  ctx.fillStyle = 'rgba(0,229,255,0.05)';
   ctx.fillRect(348, 236, 34, 490);
 
   // O RALO. Sem isto o fundo da mesa é um retângulo preto e nada diz que a
   // bola ali está perdida — e é a única informação que o jogador precisa ter
   // sem pensar.
   const ralo = ctx.createLinearGradient(0, 640, 0, 740);
-  ralo.addColorStop(0, 'rgba(255,60,80,0)');
-  ralo.addColorStop(1, 'rgba(255,60,80,0.16)');
+  ralo.addColorStop(0, 'rgba(255,43,214,0)');
+  ralo.addColorStop(1, 'rgba(255,43,214,0.18)');
   ctx.fillStyle = ralo;
   ctx.fillRect(0, 640, MESA_LARGURA, 100);
 
-  ctx.strokeStyle = 'rgba(255,90,110,0.35)';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(255,43,214,0.5)';
+  ctx.lineWidth = 2;
   ctx.setLineDash([8, 7]);
   ctx.lineDashOffset = this.tempo * 10;
   ctx.beginPath();
@@ -211,11 +263,14 @@ Desenho.prototype.fundo = function () {
 
   ctx.restore();
 
-  // Borda do tabuleiro.
+  // Borda do tabuleiro em neon ciano.
   this.contornoDaMesa();
-  ctx.strokeStyle = '#1b2c4e';
+  ctx.strokeStyle = COR.ciano;
   ctx.lineWidth = 3;
+  ctx.shadowColor = COR.ciano;
+  ctx.shadowBlur = 7;
   ctx.stroke();
+  ctx.shadowBlur = 0;
 };
 
 Desenho.prototype.mesa = function (jogo) {
@@ -230,27 +285,24 @@ Desenho.prototype.mesa = function (jogo) {
     ctx.moveTo(poli[0][0], poli[0][1]);
     for (let i = 1; i < poli.length; i++) ctx.lineTo(poli[i][0], poli[i][1]);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(70,26,48,0.85)';
+    ctx.fillStyle = '#1b0524';
     ctx.fill();
   }
 
   // --- peças estruturais ---
   for (const peca of mesa.pecas) {
     if (peca.tipo === 'arco') {
-      ctx.strokeStyle = peca.id === 'funil' ? COR.funil : COR.moldura;
+      const cor = peca.id === 'funil' ? COR.funil : COR.moldura;
+      ctx.strokeStyle = cor;
       ctx.lineWidth = peca.id === 'funil' ? 5 : 6;
       ctx.lineCap = 'round';
+      ctx.shadowColor = cor;
+      ctx.shadowBlur = 6;
       ctx.beginPath();
       ctx.arc(peca.centro.x, peca.centro.y, peca.raio,
               peca.anguloInicial, peca.anguloFinal);
       ctx.stroke();
-      // Fio de luz por dentro do arco.
-      ctx.strokeStyle = 'rgba(127,178,255,0.22)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(peca.centro.x, peca.centro.y, peca.raio - 4,
-              peca.anguloInicial, peca.anguloFinal);
-      ctx.stroke();
+      ctx.shadowBlur = 0;
       continue;
     }
 
@@ -262,15 +314,16 @@ Desenho.prototype.mesa = function (jogo) {
 
     if (peca.tipo === 'circulo') {
       if (peca.id === 'cogumelo') continue;                  // desenhados depois
-      ctx.fillStyle = COR.poste;
+      const cor = peca.id === 'poste' ? COR.poste : '#ff9adf';
+      ctx.fillStyle = cor;
+      ctx.shadowColor = cor;
+      ctx.shadowBlur = 4;
       ctx.beginPath();
       ctx.arc(peca.centro.x, peca.centro.y, peca.raio, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      ctx.beginPath();
-      ctx.arc(peca.centro.x - peca.raio * 0.3, peca.centro.y - peca.raio * 0.3,
-              peca.raio * 0.4, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.fillRect(peca.centro.x - 2, peca.centro.y - 2, 2, 2);
     }
   }
 
@@ -284,22 +337,29 @@ Desenho.prototype.mesa = function (jogo) {
 
 Desenho.prototype.segmento = function (peca) {
   const ctx = this.ctx;
-  let cor = COR.moldura, largura = 5;
-  if (peca.id === 'sling_esq' || peca.id === 'sling_dir') { cor = COR.sling; largura = 7; }
-  else if (peca.id === 'portinhola') { cor = '#3a5c96'; largura = 3; }
-  else if (peca.id === 'calha') { cor = '#22345c'; largura = 5; }
+  let cor = '#144a5e', largura = 5, brilho = 0;
+  if (peca.impulso) { cor = COR.sling; largura = 7; brilho = 8; }
+  else if (peca.id === 'portinhola') { cor = '#1f6f8f'; largura = 3; }
+  else if (peca.id === 'calha') { cor = '#0e2f4f'; largura = 5; }
+  else if (peca.id === 'moldura') { cor = '#155e77'; largura = 5; }
 
   ctx.strokeStyle = cor;
   ctx.lineWidth = largura;
   ctx.lineCap = 'round';
+  if (brilho) { ctx.shadowColor = cor; ctx.shadowBlur = brilho; }
   ctx.beginPath();
   ctx.moveTo(peca.a.x, peca.a.y);
   ctx.lineTo(peca.b.x, peca.b.y);
   ctx.stroke();
+  ctx.shadowBlur = 0;
 
+  // Filete branco no meio da face que chuta: lê como corda esticada.
   if (peca.impulso) {
-    ctx.strokeStyle = 'rgba(255,120,150,0.35)';
-    ctx.lineWidth = largura + 6;
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(peca.a.x, peca.a.y);
+    ctx.lineTo(peca.b.x, peca.b.y);
     ctx.stroke();
   }
 };
@@ -311,30 +371,29 @@ Desenho.prototype.cogumelos = function (mesa) {
     const c = peca.centro;
     const pulso = 0.5 + 0.5 * Math.sin(this.tempo * 3 + c.x * 0.05);
 
-    const g = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, peca.raio + 10);
-    g.addColorStop(0, 'rgba(255,215,140,0.9)');
-    g.addColorStop(0.55, 'rgba(255,159,46,0.35)');
-    g.addColorStop(1, 'rgba(255,159,46,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, peca.raio + 10, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = COR.cogumelo;
+    // Corpo escuro com dois anéis de neon: magenta fora, ciano dentro.
+    ctx.fillStyle = '#22042b';
     ctx.beginPath();
     ctx.arc(c.x, c.y, peca.raio, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = 'rgba(255,230,176,' + (0.4 + pulso * 0.5).toFixed(2) + ')';
+    ctx.strokeStyle = COR.magenta;
+    ctx.lineWidth = 3;
+    ctx.shadowColor = COR.magenta;
+    ctx.shadowBlur = 9;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, peca.raio, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    ctx.strokeStyle = 'rgba(0,229,255,' + (0.35 + pulso * 0.6).toFixed(2) + ')';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(c.x, c.y, peca.raio - 4, 0, Math.PI * 2);
+    ctx.arc(c.x, c.y, peca.raio - 6, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.fillStyle = COR.cogumeloLuz;
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, peca.raio * 0.35, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(c.x - 3, c.y - 3, 6, 6);        // núcleo QUADRADO: pixel
   }
 };
 
@@ -343,10 +402,10 @@ Desenho.prototype.alvos = function (mesa) {
   for (const alvo of mesa.alvos) {
     ctx.strokeStyle = alvo.ativo ? COR.alvo : COR.alvoApagado;
     ctx.lineWidth = alvo.ativo ? 8 : 4;
-    ctx.lineCap = 'round';
+    ctx.lineCap = 'butt';                        // ponta reta: tijolo, não bastão
     if (alvo.ativo) {
       ctx.shadowColor = COR.alvo;
-      ctx.shadowBlur = 10;
+      ctx.shadowBlur = 8;
     }
     ctx.beginPath();
     ctx.moveTo(alvo.a.x, alvo.a.y);
@@ -359,16 +418,17 @@ Desenho.prototype.alvos = function (mesa) {
 Desenho.prototype.rolotes = function (mesa) {
   const ctx = this.ctx;
   for (const r of mesa.rolotes) {
-    ctx.strokeStyle = r.aceso ? COR.roloteAceso : COR.rolote;
+    const cor = r.aceso ? COR.roloteAceso : COR.rolote;
+    ctx.strokeStyle = cor;
     ctx.lineWidth = 2;
-    if (r.aceso) { ctx.shadowColor = COR.roloteAceso; ctx.shadowBlur = 12; }
+    if (r.aceso) { ctx.shadowColor = cor; ctx.shadowBlur = 10; }
     ctx.beginPath();
     ctx.arc(r.x, r.y, r.raio, 0, Math.PI * 2);
     ctx.stroke();
     ctx.shadowBlur = 0;
 
-    ctx.fillStyle = r.aceso ? COR.roloteAceso : COR.rolote;
-    ctx.font = 'bold 16px ui-monospace, Menlo, Consolas, monospace';
+    ctx.fillStyle = cor;
+    ctx.font = fonte(16);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(r.letra, r.x, r.y + 1);
@@ -384,14 +444,14 @@ Desenho.prototype.buraco = function (mesa) {
   const b = mesa.buraco;
 
   const campo = ctx.createRadialGradient(b.x, b.y, b.raio * 0.4, b.x, b.y, b.raio);
-  campo.addColorStop(0, 'rgba(160,107,255,0.05)');
-  campo.addColorStop(1, 'rgba(160,107,255,0.20)');
+  campo.addColorStop(0, 'rgba(178,107,255,0.06)');
+  campo.addColorStop(1, 'rgba(178,107,255,0.22)');
   ctx.fillStyle = campo;
   ctx.beginPath();
   ctx.arc(b.x, b.y, b.raio, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = 'rgba(160,107,255,0.55)';
+  ctx.strokeStyle = 'rgba(178,107,255,0.7)';
   ctx.lineWidth = 1.5;
   ctx.setLineDash([5, 5]);
   ctx.lineDashOffset = -this.tempo * 14;
@@ -402,20 +462,19 @@ Desenho.prototype.buraco = function (mesa) {
 
   // A boca em si, no meio do campo.
   const bocaR = 15;
-  const g = ctx.createRadialGradient(b.x, b.y, 2, b.x, b.y, bocaR + 5);
-  g.addColorStop(0, '#000');
-  g.addColorStop(0.7, COR.buraco);
-  g.addColorStop(1, 'rgba(160,107,255,0.30)');
-  ctx.fillStyle = g;
+  ctx.fillStyle = '#000';
   ctx.beginPath();
-  ctx.arc(b.x, b.y, bocaR + 5, 0, Math.PI * 2);
+  ctx.arc(b.x, b.y, bocaR + 4, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.strokeStyle = COR.buracoAro;
   ctx.lineWidth = 2;
+  ctx.shadowColor = COR.buracoAro;
+  ctx.shadowBlur = 8;
   ctx.beginPath();
   ctx.arc(b.x, b.y, bocaR, 0, Math.PI * 2);
   ctx.stroke();
+  ctx.shadowBlur = 0;
 };
 
 Desenho.prototype.flippers = function (mesa) {
@@ -426,19 +485,22 @@ Desenho.prototype.flippers = function (mesa) {
 
     ctx.strokeStyle = COR.flipperBase;
     ctx.lineWidth = f.raio * 2 + 4;
+    ctx.shadowColor = COR.ciano;
+    ctx.shadowBlur = 8;
     ctx.beginPath();
     ctx.moveTo(f.pivo.x, f.pivo.y);
     ctx.lineTo(ponta.x, ponta.y);
     ctx.stroke();
+    ctx.shadowBlur = 0;
 
     ctx.strokeStyle = COR.flipper;
-    ctx.lineWidth = f.raio * 2 - 2;
+    ctx.lineWidth = f.raio * 2 - 3;
     ctx.beginPath();
     ctx.moveTo(f.pivo.x, f.pivo.y);
     ctx.lineTo(ponta.x, ponta.y);
     ctx.stroke();
 
-    ctx.fillStyle = COR.flipperBase;
+    ctx.fillStyle = COR.magenta;
     ctx.beginPath();
     ctx.arc(f.pivo.x, f.pivo.y, 4, 0, Math.PI * 2);
     ctx.fill();
@@ -452,14 +514,14 @@ Desenho.prototype.lancador = function (jogo) {
   // de força que fica dentro da calha, onde o olho já está.
   const topo = 694 + 24 * jogo.forcaDoLancador;
 
-  ctx.strokeStyle = '#3a5177';
+  ctx.strokeStyle = '#5a1060';
   ctx.lineWidth = 12;
   ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.moveTo(c.x, 716);
   ctx.lineTo(c.x, topo);
   ctx.stroke();
-  ctx.strokeStyle = '#6d86b6';
+  ctx.strokeStyle = COR.magenta;
   ctx.lineWidth = 4;
   ctx.beginPath();
   ctx.moveTo(c.x, 716);
@@ -473,8 +535,8 @@ Desenho.prototype.lancador = function (jogo) {
     ctx.fillRect(x - 3, 560, 6, 120);
     const h = 120 * jogo.forcaDoLancador;
     const g = ctx.createLinearGradient(0, 680 - h, 0, 680);
-    g.addColorStop(0, '#ff5d5d');
-    g.addColorStop(1, '#ffd166');
+    g.addColorStop(0, COR.magenta);
+    g.addColorStop(1, COR.amarelo);
     ctx.fillStyle = g;
     ctx.fillRect(x - 3, 680 - h, 6, h);
   }
@@ -494,23 +556,24 @@ Desenho.prototype.bolas = function (jogo, dt) {
     if (rastro.length > 7) rastro.shift();
 
     for (let k = 0; k < rastro.length - 1; k++) {
-      const a = (k + 1) / rastro.length * 0.30;
-      ctx.fillStyle = 'rgba(180,210,255,' + a.toFixed(3) + ')';
+      const a = (k + 1) / rastro.length * 0.35;
+      ctx.fillStyle = 'rgba(0,229,255,' + a.toFixed(3) + ')';
       ctx.beginPath();
       ctx.arc(rastro[k].x, rastro[k].y, b.raio * (0.4 + 0.6 * k / rastro.length),
               0, Math.PI * 2);
       ctx.fill();
     }
 
-    const g = ctx.createRadialGradient(b.p.x - 3, b.p.y - 4, 1,
-                                       b.p.x, b.p.y, b.raio);
-    g.addColorStop(0, '#ffffff');
-    g.addColorStop(0.5, COR.bola);
-    g.addColorStop(1, '#7f93bb');
-    ctx.fillStyle = g;
+    ctx.fillStyle = COR.bola;
+    ctx.shadowColor = COR.ciano;
+    ctx.shadowBlur = 9;
     ctx.beginPath();
     ctx.arc(b.p.x, b.p.y, b.raio, 0, Math.PI * 2);
     ctx.fill();
+    ctx.shadowBlur = 0;
+    // Reflexo quadrado, deslocado: a "luz do teto" do fliperama.
+    ctx.fillStyle = 'rgba(0,229,255,0.8)';
+    ctx.fillRect(b.p.x - 4, b.p.y - 5, 3, 3);
   }
 
   for (const chave of Array.from(this.rastros.keys())) {
@@ -530,7 +593,7 @@ Desenho.prototype.efeitos = function (efeitos) {
     ctx.stroke();
   }
 
-  ctx.font = 'bold 15px ui-monospace, Menlo, Consolas, monospace';
+  ctx.font = fonte(16);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   for (const n of efeitos.numeros) {
@@ -544,16 +607,19 @@ Desenho.prototype.mensagem = function (jogo) {
   if (!jogo.mensagem) return;
   const ctx = this.ctx;
   const y = 430;
-  ctx.font = 'bold 20px ui-monospace, Menlo, Consolas, monospace';
+  ctx.font = fonte(20);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const largura = ctx.measureText(jogo.mensagem).width + 28;
 
-  ctx.fillStyle = 'rgba(5,10,25,0.82)';
+  ctx.fillStyle = 'rgba(3,0,10,0.88)';
   ctx.fillRect(MESA_LARGURA / 2 - largura / 2, y - 20, largura, 40);
-  ctx.strokeStyle = COR.destaque;
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = COR.magenta;
+  ctx.lineWidth = 2;
+  ctx.shadowColor = COR.magenta;
+  ctx.shadowBlur = 8;
   ctx.strokeRect(MESA_LARGURA / 2 - largura / 2, y - 20, largura, 40);
+  ctx.shadowBlur = 0;
 
   ctx.fillStyle = COR.destaque;
   ctx.fillText(jogo.mensagem, MESA_LARGURA / 2, y + 1);
@@ -563,60 +629,75 @@ Desenho.prototype.mensagem = function (jogo) {
 
 Desenho.prototype.hud = function (jogo) {
   const ctx = this.ctx;
-  ctx.fillStyle = '#070b16';
+  ctx.fillStyle = '#050010';
   ctx.fillRect(0, 0, TELA_LARGURA, HUD_ALTURA);
-  ctx.strokeStyle = '#1c2b4d';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(0, HUD_ALTURA - 0.5);
-  ctx.lineTo(TELA_LARGURA, HUD_ALTURA - 0.5);
-  ctx.stroke();
+
+  // Dupla linha de neon separando HUD e mesa, como o teto do fliperama.
+  ctx.fillStyle = COR.magenta;
+  ctx.shadowColor = COR.magenta;
+  ctx.shadowBlur = 6;
+  ctx.fillRect(0, HUD_ALTURA - 4, TELA_LARGURA, 2);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(0,229,255,0.5)';
+  ctx.fillRect(0, HUD_ALTURA - 1, TELA_LARGURA, 1);
 
   ctx.textBaseline = 'middle';
+
+  // Título no centro, apagado: identidade, não informação.
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#4b1d7a';
+  ctx.font = fonte(14);
+  ctx.fillText('ORBITA 294', TELA_LARGURA / 2, 16);
 
   // Pontuação
   ctx.textAlign = 'left';
   ctx.fillStyle = COR.textoFraco;
-  ctx.font = '10px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText('PONTOS', 14, 18);
+  ctx.font = fonte(14);
+  ctx.fillText('PONTOS', 14, 16);
   ctx.fillStyle = COR.texto;
-  ctx.font = 'bold 28px ui-monospace, Menlo, Consolas, monospace';
+  ctx.font = fonte(28);
+  ctx.shadowColor = COR.ciano;
+  ctx.shadowBlur = 6;
   ctx.fillText(String(jogo.pontos).padStart(6, '0'), 14, 40);
+  ctx.shadowBlur = 0;
 
   // Patente e multiplicador
   ctx.textAlign = 'right';
   ctx.fillStyle = COR.textoFraco;
-  ctx.font = '10px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText('PATENTE', TELA_LARGURA - 14, 18);
-  ctx.fillStyle = COR.destaque;
-  ctx.font = 'bold 15px ui-monospace, Menlo, Consolas, monospace';
+  ctx.font = fonte(14);
+  ctx.fillText('PATENTE', TELA_LARGURA - 14, 16);
+  ctx.fillStyle = COR.magenta;
+  ctx.font = fonte(18);
+  ctx.shadowColor = COR.magenta;
+  ctx.shadowBlur = 6;
   ctx.fillText(jogo.patente(), TELA_LARGURA - 14, 38);
+  ctx.shadowBlur = 0;
 
   ctx.fillStyle = COR.textoFraco;
-  ctx.font = '11px ui-monospace, Menlo, Consolas, monospace';
-  ctx.fillText('x' + jogo.multiplicador + '   BOLA ' + Math.max(1, 4 - jogo.bolasRestantes) + '/3',
-               TELA_LARGURA - 14, 57);
+  ctx.font = fonte(14);
+  ctx.fillText('x' + jogo.multiplicador + '  BOLA ' + Math.max(1, 4 - jogo.bolasRestantes) + '/3',
+               TELA_LARGURA - 14, 58);
 
   // Missão em curso, com a barra de prazo. É a única informação da HUD que
   // muda o que o jogador faz agora, então fica embaixo, mais perto da mesa.
-  const y = 76;
+  const y = 74;
   if (jogo.missaoAtual) {
     const m = jogo.missaoAtual;
     ctx.textAlign = 'left';
-    ctx.fillStyle = COR.alvo;
-    ctx.font = 'bold 12px ui-monospace, Menlo, Consolas, monospace';
+    ctx.fillStyle = COR.verde;
+    ctx.font = fonte(16);
     ctx.fillText(m.nome + '  ' + jogo.contadorDaMissao + '/' + m.alvo, 14, y);
 
     const fracao = Math.max(0, jogo.tempoDaMissao / m.tempo);
     ctx.fillStyle = 'rgba(255,255,255,0.10)';
-    ctx.fillRect(14, y + 10, TELA_LARGURA - 28, 4);
-    ctx.fillStyle = fracao < 0.25 ? '#ff5d5d' : COR.alvo;
-    ctx.fillRect(14, y + 10, (TELA_LARGURA - 28) * fracao, 4);
+    ctx.fillRect(14, y + 11, TELA_LARGURA - 28, 4);
+    ctx.fillStyle = fracao < 0.25 ? COR.magenta : COR.verde;
+    ctx.fillRect(14, y + 11, (TELA_LARGURA - 28) * fracao, 4);
   } else {
     ctx.textAlign = 'left';
     ctx.fillStyle = COR.textoFraco;
-    ctx.font = '12px ui-monospace, Menlo, Consolas, monospace';
-    ctx.fillText('BURACO ROXO ABRE MISSAO', 14, y);
+    ctx.font = fonte(16);
+    ctx.fillText('DOCA ROXA ABRE MISSAO', 14, y);
   }
 };
 
@@ -624,7 +705,7 @@ Desenho.prototype.hud = function (jogo) {
 
 const API_DESENHO = {
   Desenho, Efeitos, COR, HUD_ALTURA, TELA_LARGURA, TELA_ALTURA,
-  MESA_LARGURA, MESA_ALTURA,
+  MESA_LARGURA, MESA_ALTURA, PIX,
 };
 
 if (typeof module !== 'undefined' && module.exports) {
