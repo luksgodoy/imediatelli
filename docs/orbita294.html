@@ -1,0 +1,2257 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05070f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Órbita 294</title>
+<style>
+  /* A tela toda é a mesa. O canvas tem tamanho lógico fixo (400 × 876) e é
+     esticado por CSS mantendo a proporção — assim nada aqui dentro precisa
+     saber o tamanho do aparelho, e a física roda sempre nas mesmas unidades. */
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #04060d;
+    overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  #tudo {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+             env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  #mesa {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto; height: 100%;
+    aspect-ratio: 400 / 876;
+    touch-action: none;
+    image-rendering: auto;
+  }
+  #ajuda {
+    position: fixed;
+    left: 50%; bottom: 10px;
+    transform: translateX(-50%);
+    color: #3d557f;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-align: center;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  @media (pointer: coarse) { #ajuda { display: none; } }
+</style>
+</head>
+<body>
+<div id="tudo">
+  <canvas id="mesa"></canvas>
+</div>
+<div id="ajuda">
+  ← →  flippers   ·   ESPAÇO  lançar   ·   C X V  tranco   ·   M  som   ·   P  pausa
+</div>
+
+<script>
+// ===== fisica.js =====
+//  fisica.js — Órbita 294
+//
+//  Física da bola. Sem DOM, sem canvas, sem áudio: só matemática, para poder
+//  rodar no Node e ser medida (Tools/testar_pinball.js).
+//
+//  O problema central de um pinball não é a colisão, é a VELOCIDADE. A bola
+//  chega a atravessar meia mesa num quadro de 60 Hz, e uma parede tem alguns
+//  pixels de espessura — testar colisão só na posição final faz a bola
+//  simplesmente passar através da parede.
+//
+//  A saída aqui é subdividir o passo: antes de integrar, o motor calcula
+//  quantos sub-passos são necessários para que a bola nunca ande mais que uma
+//  fração do próprio raio de cada vez. Com isso, nenhuma parede é pulada, sem
+//  precisar de detecção contínua (que é bem mais complicada de acertar).
+
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Vetores
+// ---------------------------------------------------------------------------
+
+function vec(x, y) { return { x: x, y: y }; }
+function soma(a, b) { return vec(a.x + b.x, a.y + b.y); }
+function sub(a, b) { return vec(a.x - b.x, a.y - b.y); }
+function escala(a, k) { return vec(a.x * k, a.y * k); }
+function ponto(a, b) { return a.x * b.x + a.y * b.y; }
+function comprimento(a) { return Math.hypot(a.x, a.y); }
+function normaliza(a) {
+  const c = Math.hypot(a.x, a.y);
+  return c > 1e-9 ? vec(a.x / c, a.y / c) : vec(0, 0);
+}
+/// Perpendicular no sentido anti-horário.
+function perp(a) { return vec(-a.y, a.x); }
+function limita(v, minimo, maximo) { return Math.min(Math.max(v, minimo), maximo); }
+
+/// Ponto do segmento AB mais próximo de P.
+function pontoMaisProximoNoSegmento(p, a, b) {
+  const ab = sub(b, a);
+  const tamanho2 = ponto(ab, ab);
+  if (tamanho2 < 1e-12) return a;
+  const t = limita(ponto(sub(p, a), ab) / tamanho2, 0, 1);
+  return soma(a, escala(ab, t));
+}
+
+// ---------------------------------------------------------------------------
+// Peças da mesa
+// ---------------------------------------------------------------------------
+//
+// Toda peça tem um `tipo` e devolve, quando há contato, o ponto de contato e a
+// normal apontando para fora da peça (na direção onde a bola deve ficar).
+
+/// Parede reta. `restituicao` 0 = absorve tudo, 1 = devolve tudo.
+function Segmento(ax, ay, bx, by, opcoes) {
+  opcoes = opcoes || {};
+  return {
+    tipo: 'segmento',
+    a: vec(ax, ay),
+    b: vec(bx, by),
+    restituicao: opcoes.restituicao !== undefined ? opcoes.restituicao : 0.35,
+    // Empurrão próprio da peça, para o slingshot: sem ele a bola só quicaria
+    // na diagonal em vez de ser cuspida de volta para cima.
+    impulso: opcoes.impulso || 0,
+    ativo: opcoes.ativo !== false,
+    id: opcoes.id || null,
+    // Portinhola: só existe para a bola que vem num sentido. É como a mesa
+    // impede a bola de voltar para a calha do lançador.
+    somenteDescendo: !!opcoes.somenteDescendo,
+    somenteSubindo: !!opcoes.somenteSubindo,
+  };
+}
+
+/// Arco de circunferência. `paraDentro` = a bola fica do lado de dentro
+/// (é o caso da curva do topo da mesa).
+function Arco(cx, cy, raio, anguloInicial, anguloFinal, opcoes) {
+  opcoes = opcoes || {};
+  return {
+    tipo: 'arco',
+    centro: vec(cx, cy),
+    raio: raio,
+    anguloInicial: anguloInicial,
+    anguloFinal: anguloFinal,
+    paraDentro: opcoes.paraDentro !== false,
+    restituicao: opcoes.restituicao !== undefined ? opcoes.restituicao : 0.35,
+    id: opcoes.id || null,
+  };
+}
+
+/// Pino ou cogumelo. `impulso` > 0 empurra a bola ativamente (bumper).
+function Circulo(cx, cy, raio, opcoes) {
+  opcoes = opcoes || {};
+  return {
+    tipo: 'circulo',
+    centro: vec(cx, cy),
+    raio: raio,
+    restituicao: opcoes.restituicao !== undefined ? opcoes.restituicao : 0.5,
+    impulso: opcoes.impulso || 0,
+    id: opcoes.id || null,
+  };
+}
+
+/// Flipper: uma cápsula que gira em torno do pivô.
+///
+/// O que faz a bola sair rápido não é a restituição, é a velocidade da
+/// SUPERFÍCIE no ponto de contato: a ponta do flipper anda muito mais que a
+/// base, e é isso que manda a bola para o topo da mesa.
+function Flipper(pivoX, pivoY, comprimentoBraco, raio, anguloRepouso, anguloAtivo, lado) {
+  return {
+    tipo: 'flipper',
+    pivo: vec(pivoX, pivoY),
+    comprimento: comprimentoBraco,
+    raio: raio,
+    anguloRepouso: anguloRepouso,
+    anguloAtivo: anguloAtivo,
+    lado: lado,                  // 'esq' ou 'dir'
+    angulo: anguloRepouso,
+    velocidadeAngular: 0,
+    acionado: false,
+    // rad/s. Um flipper real leva ~50 ms para fechar; com 62 px de braço,
+    // isso dá velocidade de ponta na casa dos 1500 px/s.
+    velocidadeMaxima: 26,
+    restituicao: 0.35,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Bola
+// ---------------------------------------------------------------------------
+
+function Bola(x, y, raio) {
+  return {
+    p: vec(x, y),
+    v: vec(0, 0),
+    raio: raio,
+    presa: false,          // capturada por um saucer
+    viva: true,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Motor
+// ---------------------------------------------------------------------------
+
+const MotorFisica = {
+  gravidade: 1350,          // px/s². Mesa inclinada, não queda livre.
+  atrito: 0.16,             // por segundo, atrito de rolagem do vidro/madeira
+  velocidadeMaxima: 2600,   // teto de segurança: acima disso o passo explode
+
+  /// Quantos sub-passos para que nada ande mais que 40% do raio da bola por vez.
+  ///
+  /// É esta conta que impede a bola de atravessar parede. Sem ela, uma bola a
+  /// 2000 px/s anda 33 px num quadro de 60 Hz — três vezes o próprio raio, e
+  /// passa direto por qualquer parede fina.
+  ///
+  /// O FLIPPER conta junto, e essa parte custou caro: a conta original olhava
+  /// só a velocidade da bola. Com a bola caindo devagar dava um sub-passo por
+  /// quadro, e nesse passo o flipper girava 0,22 rad — a ponta pulava 13 px,
+  /// mais que o raio da bola. Resultado: o flipper varria POR CIMA da bola
+  /// sem nunca encostar, e ela mal subia. O teste mostrou a bola parando em
+  /// y=595, a dois palmos do próprio flipper.
+  subPassos: function (mesa, bolas, dt) {
+    let maiorVelocidade = 0;
+    for (const b of bolas) {
+      if (!b.viva || b.presa) continue;
+      maiorVelocidade = Math.max(maiorVelocidade, comprimento(b.v));
+    }
+    if (mesa && mesa.flippers) {
+      for (const f of mesa.flippers) {
+        const alvo = f.acionado ? f.anguloAtivo : f.anguloRepouso;
+        if (Math.abs(alvo - f.angulo) > 1e-6) {
+          maiorVelocidade = Math.max(maiorVelocidade,
+                                     f.velocidadeMaxima * (f.comprimento + f.raio));
+        }
+      }
+    }
+    if (maiorVelocidade < 1e-6) return 1;
+    const menorRaio = bolas.length ? bolas[0].raio : 9;
+    const passos = Math.ceil((maiorVelocidade * dt) / (menorRaio * 0.4));
+    return limita(passos, 1, 64);
+  },
+
+  /// Avança a simulação em `dt` segundos.
+  /// `aoColidir(peca, bola, forca)` é chamado a cada contato, para o jogo
+  /// pontuar e tocar som — a física não sabe nada de pontuação.
+  passo: function (mesa, bolas, dt, aoColidir) {
+    const n = this.subPassos(mesa, bolas, dt);
+    const h = dt / n;
+    for (let i = 0; i < n; i++) {
+      this.atualizarFlippers(mesa, h);
+      for (const bola of bolas) {
+        if (!bola.viva || bola.presa) continue;
+        this.moverBola(mesa, bola, h, aoColidir);
+      }
+    }
+  },
+
+  atualizarFlippers: function (mesa, dt) {
+    for (const f of mesa.flippers) {
+      const alvo = f.acionado ? f.anguloAtivo : f.anguloRepouso;
+      const diferenca = alvo - f.angulo;
+      const passoMaximo = f.velocidadeMaxima * dt;
+      if (Math.abs(diferenca) <= passoMaximo) {
+        f.velocidadeAngular = diferenca / dt;
+        f.angulo = alvo;
+      } else {
+        const sentido = Math.sign(diferenca);
+        f.velocidadeAngular = sentido * f.velocidadeMaxima;
+        f.angulo += sentido * passoMaximo;
+      }
+    }
+  },
+
+  moverBola: function (mesa, bola, dt, aoColidir) {
+    // Integração: gravidade, atrito, deslocamento.
+    bola.v.y += this.gravidade * dt;
+    const perda = Math.max(0, 1 - this.atrito * dt);
+    bola.v.x *= perda;
+    bola.v.y *= perda;
+
+    const rapidez = comprimento(bola.v);
+    if (rapidez > this.velocidadeMaxima) {
+      bola.v = escala(bola.v, this.velocidadeMaxima / rapidez);
+    }
+
+    bola.p.x += bola.v.x * dt;
+    bola.p.y += bola.v.y * dt;
+
+    // Resolve contra tudo. Duas passadas: uma peça pode empurrar a bola para
+    // dentro de outra (canto entre parede e slingshot, por exemplo).
+    for (let passada = 0; passada < 2; passada++) {
+      let houveContato = false;
+      for (const peca of mesa.pecas) {
+        if (this.resolver(peca, bola, aoColidir)) houveContato = true;
+      }
+      for (const f of mesa.flippers) {
+        if (this.resolverFlipper(f, bola, aoColidir)) houveContato = true;
+      }
+      if (!houveContato) break;
+    }
+  },
+
+  /// Devolve true se houve contato.
+  resolver: function (peca, bola, aoColidir) {
+    let contato = null;
+    let normal = null;
+
+    if (peca.tipo === 'segmento') {
+      if (!peca.ativo) return false;
+      if (peca.somenteDescendo || peca.somenteSubindo) {
+        // Portinhola. A primeira versão olhava só o sinal de `v.y`, e isso
+        // vaza: a bola que passa raspando na horizontal com v.y = −2 acha a
+        // peça inexistente e atravessa. Foi assim que 1 em 30 bolas do teste 5
+        // entrou na calha por baixo.
+        //
+        // O critério certo é o LADO, não o eixo: `n` aponta para o lado de
+        // onde a bola não pode vir. Se ela está do outro lado, a peça não
+        // existe para ela; se está do lado bloqueado mas já se afasta (é o
+        // lançamento, subindo pela calha), também não — senão a portinhola
+        // devolveria a própria bola que acabou de passar.
+        const p = normaliza(perp(sub(peca.b, peca.a)));
+        const n = (peca.somenteDescendo ? p.y < 0 : p.y > 0) ? p : escala(p, -1);
+        if (ponto(sub(bola.p, peca.a), n) < 0) return false;
+        if (ponto(bola.v, n) > 0) return false;
+      }
+      contato = pontoMaisProximoNoSegmento(bola.p, peca.a, peca.b);
+      const d = sub(bola.p, contato);
+      const dist = comprimento(d);
+      if (dist > bola.raio || dist < 1e-9) {
+        // Bola exatamente sobre a linha: usa a perpendicular do segmento.
+        if (dist >= 1e-9) return false;
+        normal = normaliza(perp(sub(peca.b, peca.a)));
+      } else {
+        normal = escala(d, 1 / dist);
+      }
+      this.empurrar(bola, contato, normal, peca.restituicao, peca.impulso,
+                    peca, aoColidir);
+      return true;
+    }
+
+    if (peca.tipo === 'circulo') {
+      const d = sub(bola.p, peca.centro);
+      const dist = comprimento(d);
+      const minimo = peca.raio + bola.raio;
+      if (dist > minimo) return false;
+      normal = dist > 1e-9 ? escala(d, 1 / dist) : vec(0, -1);
+      contato = soma(peca.centro, escala(normal, peca.raio));
+      this.empurrar(bola, contato, normal, peca.restituicao, peca.impulso,
+                    peca, aoColidir);
+      return true;
+    }
+
+    if (peca.tipo === 'arco') {
+      const d = sub(bola.p, peca.centro);
+      const dist = comprimento(d);
+      if (dist < 1e-9) return false;
+      const ang = Math.atan2(d.y, d.x);
+      if (!anguloDentro(ang, peca.anguloInicial, peca.anguloFinal)) return false;
+
+      // O arco é uma CASCA, não um semiplano. A distinção custou caro: com
+      // `paraDentro` bastava `dist > raio - bola.raio` para haver contato, e
+      // isso vale para todo ponto do lado de fora, por mais longe que esteja.
+      // O arco do funil da direita tem centro em (241,510) e raio 114; a bola
+      // parada na calha do lançador, em (365,660), cai dentro da fatia angular
+      // dele e ficava a 194 px do centro — contato. Toda bola carregada era
+      // teleportada para (309,598) no primeiro quadro, antes mesmo do
+      // lançamento. A calha nunca chegou a ser usada.
+      //
+      // Agora só há contato se a bola encosta na casca de fato.
+      if (Math.abs(dist - peca.raio) > bola.raio) return false;
+      normal = peca.paraDentro ? escala(d, -1 / dist)   // aponta para o centro
+                               : escala(d, 1 / dist);
+      contato = soma(peca.centro, escala(normaliza(d), peca.raio));
+      this.empurrar(bola, contato, normal, peca.restituicao, 0, peca, aoColidir);
+      return true;
+    }
+
+    return false;
+  },
+
+  resolverFlipper: function (f, bola, aoColidir) {
+    const ponta = pontaDoFlipper(f);
+    const maisProximo = pontoMaisProximoNoSegmento(bola.p, f.pivo, ponta);
+    const d = sub(bola.p, maisProximo);
+    const dist = comprimento(d);
+    const minimo = f.raio + bola.raio;
+    if (dist > minimo) return false;
+
+    const normal = dist > 1e-9 ? escala(d, 1 / dist) : vec(0, -1);
+    const contato = soma(maisProximo, escala(normal, f.raio));
+
+    // Velocidade da superfície no ponto de contato: ω × r. É o que arremessa
+    // a bola — sem isto o flipper viraria só uma parede inclinada.
+    const braco = sub(contato, f.pivo);
+    const velocidadeSuperficie = escala(perp(braco), f.velocidadeAngular);
+
+    this.empurrar(bola, contato, normal, f.restituicao, 0, f, aoColidir,
+                  velocidadeSuperficie);
+    return true;
+  },
+
+  /// Tira a bola de dentro da peça e reflete a velocidade.
+  empurrar: function (bola, contato, normal, restituicao, impulso, peca,
+                      aoColidir, velocidadeSuperficie) {
+    // 1. separação: põe a bola encostada, nunca dentro
+    bola.p = soma(contato, escala(normal, bola.raio + 0.01));
+
+    // 2. reflexão, medida em relação à superfície (que pode estar se movendo)
+    const vs = velocidadeSuperficie || vec(0, 0);
+    const relativa = sub(bola.v, vs);
+    const componenteNormal = ponto(relativa, normal);
+
+    // Já indo embora: nada a fazer além da separação.
+    if (componenteNormal > 0) {
+      if (aoColidir) aoColidir(peca, bola, 0);
+      return;
+    }
+
+    const refletida = sub(relativa, escala(normal, (1 + restituicao) * componenteNormal));
+    bola.v = soma(refletida, vs);
+
+    // 3. impulso próprio da peça (cogumelo)
+    if (impulso > 0) bola.v = soma(bola.v, escala(normal, impulso));
+
+    if (aoColidir) aoColidir(peca, bola, Math.abs(componenteNormal));
+  },
+};
+
+/// Ponta do flipper, dado o ângulo atual.
+function pontaDoFlipper(f) {
+  return vec(f.pivo.x + Math.cos(f.angulo) * f.comprimento,
+             f.pivo.y + Math.sin(f.angulo) * f.comprimento);
+}
+
+/// Um ângulo está dentro do arco? Normaliza tudo para [0, 2π).
+function anguloDentro(ang, inicio, fim) {
+  const dois = Math.PI * 2;
+  const a = ((ang - inicio) % dois + dois) % dois;
+  const largura = ((fim - inicio) % dois + dois) % dois;
+  return a <= largura;
+}
+
+// ---------------------------------------------------------------------------
+// Exportação
+// ---------------------------------------------------------------------------
+
+const API = {
+  vec, soma, sub, escala, ponto, comprimento, normaliza, perp, limita,
+  pontoMaisProximoNoSegmento, anguloDentro,
+  Segmento, Arco, Circulo, Flipper, Bola,
+  MotorFisica, pontaDoFlipper,
+};
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = API;                       // Node, para os testes
+} else if (typeof window !== 'undefined') {
+  window.Fisica = API;                        // navegador
+}
+
+</script>
+<script>
+// ===== mesa.js =====
+//  mesa.js — Órbita 294
+//
+//  A mesa e as regras. Também sem DOM: é o que permite rodar uma partida
+//  inteira no Node e medir se ela é jogável (Tools/testar_pinball.js).
+//
+//  A mesa é inspirada no gênero — cogumelos, slingshots, banco de alvos,
+//  buraco de missão, escada de patente — e não é cópia de nenhuma mesa
+//  existente: a geometria, os nomes das missões e a arte são próprios.
+
+'use strict';
+
+const F = (typeof require !== 'undefined')
+  ? require('./fisica.js')
+  : window.Fisica;
+
+const LARGURA = 400;
+const ALTURA = 780;
+const RAIO_BOLA = 9;
+
+// Abaixo desta linha a bola está perdida.
+const LINHA_DE_DRENO = 726;
+
+// ---------------------------------------------------------------------------
+// Geometria da mesa
+// ---------------------------------------------------------------------------
+
+function criarMesa() {
+  const pecas = [];
+  const P = (...a) => { pecas.push(...a); return a; };
+
+  // --- moldura -------------------------------------------------------------
+  // A curva do topo é um arco só: a bola sobe pela calha do lançador, entra
+  // nele e é conduzida para o campo. Sem o arco, a bola bateria numa quina e
+  // voltaria para a calha.
+  const arcoTopo = F.Arco(200, 190, 182, Math.PI, Math.PI * 2, {
+    restituicao: 0.30, id: 'moldura',
+  });
+  P(arcoTopo);
+
+  P(F.Segmento(18, 190, 18, 470, { restituicao: 0.28, id: 'moldura' }));      // esquerda
+  P(F.Segmento(382, 190, 382, 700, { restituicao: 0.28, id: 'moldura' }));    // direita externa
+
+  // Calha do lançador e a portinhola que impede a bola de voltar para ela.
+  //
+  // A portinhola é INCLINADA, e isso não é enfeite. Na primeira versão ela era
+  // horizontal, de (348,236) a (382,236). Como ela só existe para quem desce,
+  // a bola que voltava do campo pelo lado direito da cúpula pousava em cima
+  // dela e ficava ali para sempre — chão plano, gravidade reta, nada que a
+  // tirasse dali. A medição foi direta: 92% do tempo de jogo parado em
+  // (365, 227), quatro de seis partidas presas antes dos 21 s.
+  //
+  // Inclinada, ela vira o que a peça equivalente é numa mesa de verdade: a
+  // rampa de retorno. A bola desce, encosta, escorrega para a esquerda e cai
+  // no campo em x≈336, fora da boca da calha.
+  // A parede da calha sobe até quase encostar na portinhola. O vão de 5 px que
+  // sobra é intencional: fechado de todo, a bola escorregando pela rampa bate
+  // na quina; aberto mais, ela entra por baixo — foi por aí que o teste 5
+  // pegou a única fuga de 30. Cinco pixels não deixam passar uma bola de 18.
+  P(F.Segmento(348, 248, 348, 664, { restituicao: 0.20, id: 'calha' }));
+  P(F.Segmento(348, 700, 382, 700, { restituicao: 0.20, id: 'calha' }));
+  P(F.Segmento(382, 218, 336, 252, {
+    restituicao: 0.10, somenteDescendo: true, id: 'portinhola',
+  }));
+
+  // --- funil de baixo ------------------------------------------------------
+  //
+  // A largura destes canais é o que decide se a mesa trava. Na primeira
+  // versão o funil descia até encostar na lateral do slingshot, formando um V
+  // que fechava para baixo: a bola entrava e encunhava. O teste no Node
+  // achou 358 travadas de mais de 1,5 s exatamente em (320, 600).
+  //
+  // Agora o canal tem folga de ~35 px onde é mais estreito, quase o dobro do
+  // diâmetro da bola, e termina aberto sobre o flipper em vez de fechar.
+  //
+  // NÃO há outlane. A parede desce e termina EM CIMA do pivô do flipper, de
+  // modo que toda bola que chega ao fundo é entregue no flipper e o único
+  // ralo é o vão do meio.
+  //
+  // A versão anterior tinha outlanes dos dois lados, e a medição foi
+  // impiedosa: 27 de 38 drenos aconteciam em x≈120, a bola raspando o pivô do
+  // flipper e caindo pelo lado. Bola durava 2,1 s — e durava os mesmos 2,1 s
+  // SEM flipper nenhum, ou seja, o jogador não tinha o que fazer. Uma mesa em
+  // que a perícia não muda o resultado não é um jogo.
+  //
+  // Fechar a lateral deixa a mesa mais generosa, e é uma escolha: num celular
+  // a bola perdida por um canal que o dedo não alcança é frustração, não
+  // dificuldade. A tensão vem do vão central.
+  //
+  // O funil é um ARCO, não uma sequência de retas, e isso não é estética.
+  //
+  // Toda quina onde a inclinação DIMINUI (parede íngreme virando parede rasa,
+  // ou parede encontrando o pivô do flipper) forma uma concha, e a bola sem
+  // energia se aninha ali e não sai mais. Com paredes retas a medição pegou
+  // 16.588 quadros parados no mesmo ponto, (120, 600): a bola simplesmente
+  // morava lá.
+  //
+  // Um arco não tem quina nenhuma. E a curvatura foi escolhida (não chutada)
+  // para que ele chegue no flipper com inclinação 0,380 — menor que os 0,546
+  // do flipper em repouso. Chegando mais raso que o flipper, a bola ACELERA ao
+  // passar para ele em vez de encontrar um degrau.
+  P(F.Arco(173.1, 472.0, 155.1, 1.9340, -3.1287, { restituicao: 0.22, id: 'funil' }));
+  P(F.Arco(241.5, 510.5, 113.9, -0.3634, 1.2074, { restituicao: 0.22, id: 'funil' }));
+
+  // --- slingshots ----------------------------------------------------------
+  // A face que olha para o campo é que chuta; os outros dois lados são parede.
+  //
+  // A posição dos slingshots foi ajustada duas vezes, por medição, e as duas
+  // razões merecem ficar registradas:
+  //
+  // 1. Eles fazem parede com o arco do funil, e a folga entre os dois é por
+  //    onde a bola desce até o flipper. Encostados no arco, essa folga ficava
+  //    NEGATIVA — a bola não cabia e encunhava. Foram 9.380 quadros parados no
+  //    mesmo ponto.
+  // 2. Baixos demais, o flipper LEVANTADO batia neles: com 54 px de braço a
+  //    ponta erguida chega em (165, 597), e a quina do slingshot estava em
+  //    (174, 596). Além de a peça atrapalhar a varredura, a bola lançada da
+  //    ponta batia no fundo dela e só subia até y=494, sem nunca alcançar os
+  //    cogumelos.
+  //
+  // Agora eles ficam entre y=500 e y=556: 41 px acima da ponta erguida, e com
+  // 35 a 45 px de corredor livre até o arco. A bola sai da ponta do flipper
+  // por x≈165, entre os dois (que terminam em x=158 e x=242), e sobe limpa.
+  P(F.Segmento(108, 500, 158, 556, { restituicao: 0.45, impulso: 430, id: 'sling_esq' }));
+  P(F.Segmento(108, 500, 108, 556, { restituicao: 0.25, id: 'moldura' }));
+  P(F.Segmento(108, 556, 158, 556, { restituicao: 0.25, id: 'moldura' }));
+
+  P(F.Segmento(292, 500, 242, 556, { restituicao: 0.45, impulso: 430, id: 'sling_dir' }));
+  P(F.Segmento(292, 500, 292, 556, { restituicao: 0.25, id: 'moldura' }));
+  P(F.Segmento(292, 556, 242, 556, { restituicao: 0.25, id: 'moldura' }));
+
+  // Postes de borracha nas quinas dos slingshots.
+  //
+  // Não é enfeite: uma quina onde dois segmentos se encontram é o ponto em que
+  // a resolução de colisão pode empurrar a bola para o lado errado e enfiá-la
+  // DENTRO do triângulo, onde ela fica chacoalhando. Arredondar a quina com um
+  // círculo tira o caso de borda — e é o que máquinas de verdade fazem.
+  // Só nas quinas viradas para o campo. A quina de baixo virada para o
+  // corredor NÃO leva poste: lá ele rouba 12 px de um canal que já é estreito
+  // e transforma a passagem num encaixe exato.
+  for (const [px, py] of [[108, 500], [158, 556], [292, 500], [242, 556]]) {
+    P(F.Circulo(px, py, 6, { restituicao: 0.40, id: 'poste' }));
+  }
+
+  // --- cogumelos -----------------------------------------------------------
+  //
+  // O ninho não está no meio da mesa, e isso foi medido, não escolhido por
+  // simetria. Um mapa de calor da faixa y=180..380 mostrou que a bola sobe e
+  // desce por um corredor diagonal entre (250,330) e (330,230) — o lado
+  // esquerdo do topo é campo morto. Com o ninho centrado em x=200 os cogumelos
+  // apanhavam 10 pancadas por minuto; movido para cima do corredor, 22.
+  //
+  // O espaçamento também foi varrido: 58, 48, 42 e 38 px de meia-diagonal
+  // deram 10,4 / 10,2 / 6,9 / 4,8 por minuto. Apertar demais transforma o
+  // ninho num bloco que a bola resvala em vez de entrar. Ficou em 50.
+  P(F.Circulo(200, 272, 17, { restituicao: 0.45, impulso: 560, id: 'cogumelo' }));
+  P(F.Circulo(250, 222, 17, { restituicao: 0.45, impulso: 560, id: 'cogumelo' }));
+  P(F.Circulo(300, 272, 17, { restituicao: 0.45, impulso: 560, id: 'cogumelo' }));
+  P(F.Circulo(250, 322, 17, { restituicao: 0.45, impulso: 560, id: 'cogumelo' }));
+
+  // --- pinos ---------------------------------------------------------------
+  // Espalham a bola na descida, para ela não cair sempre no mesmo lugar.
+  //
+  // O da esquerda estava em (80, 430), meio enterrado no banco de alvos: a
+  // linha do terceiro alvo passa por y=426,5 em x=80. Pino e alvo formavam
+  // uma concha, e a varredura da mesa achou a bola dormindo em (75, 415) —
+  // exatamente encostada nos dois. Afastado para (110, 442) ele fica em campo
+  // aberto, a 28 px da quina mais próxima do banco.
+  P(F.Circulo(110, 442, 7, { restituicao: 0.55, id: 'pino' }));
+  P(F.Circulo(320, 430, 7, { restituicao: 0.55, id: 'pino' }));
+  P(F.Circulo(200, 470, 7, { restituicao: 0.55, id: 'pino' }));
+
+  // --- banco de alvos ------------------------------------------------------
+  // Cinco alvos na diagonal esquerda. Ao cair, o alvo desliga (deixa de
+  // colidir) e reaparece quando todos os cinco tiverem caído.
+  const alvos = [];
+  for (let i = 0; i < 5; i++) {
+    const y = 356 + i * 30;
+    const alvo = F.Segmento(52, y, 84, y + 12, {
+      restituicao: 0.55, id: 'alvo' + i,
+    });
+    alvo.indiceDoAlvo = i;
+    alvos.push(alvo);
+    P(alvo);
+  }
+
+  // --- buraco de missão ----------------------------------------------------
+  // Não é peça de colisão: é uma região. Quando o centro da bola entra, ela é
+  // capturada e o jogo decide o que fazer.
+  //
+  // O raio saiu de 17 para 26 porque com 17 a doca quase não pegava a bola.
+  // Contando as passagens perto do centro em 506 s de jogo simulado:
+  //
+  //     a menos de 24 px  ->  1,2 por minuto
+  //     a menos de 30 px  ->  1,9 por minuto
+  //     a menos de 36 px  ->  8,3 por minuto
+  //
+  // A curva só vira depois de 30, que é onde passa o corredor de subida — mas
+  // alargar até lá faria a doca engolir tudo, e alargar a PAREDE junto
+  // encostava no cogumelo de baixo. Então 26 px resolve metade do problema, e
+  // a outra metade está nas regras: banco de alvos e rolotes completos também
+  // abrem missão. Com 17 px eram 1,1 missões por partida; agora são 2,4.
+  const buraco = { x: 306, y: 350, raio: 26 };
+  // Parede em U em volta do buraco, deixando a boca virada para baixo.
+  //
+  // O teto é INCLINADO pela mesma razão da portinhola: reto, ele é uma
+  // prateleira. Com os cogumelos no lugar novo a bola passou a cair ali, e a
+  // medição pegou duas partidas mortas em (302, 319) e (313, 319) — exatamente
+  // 9 px, o raio da bola, acima de um teto que estava em y=328. Caído para a
+  // esquerda, ele devolve a bola ao campo em vez de guardá-la.
+  // A parede continua estreita de propósito: alargá-la para acompanhar o raio
+  // encostava no cogumelo de baixo (sobravam 1,2 px entre os dois) e a bola
+  // passava a ricochetear ali sem sair — 776 pancadas de cogumelo numa partida
+  // contra as 152 normais, e uma partida imortal em dez.
+  //
+  // Quem captura é o CAMPO, não a parede: os 26 px são um raio de tração, e é
+  // assim que a peça é desenhada. A parede em U só impede que a bola entre por
+  // cima, para que a doca tenha uma boca.
+  P(F.Segmento(284, 336, 328, 322, { restituicao: 0.30, id: 'moldura' }));
+  P(F.Segmento(284, 336, 284, 366, { restituicao: 0.30, id: 'moldura' }));
+  P(F.Segmento(328, 322, 328, 366, { restituicao: 0.30, id: 'moldura' }));
+
+  // --- rolotes do topo -----------------------------------------------------
+  // Três passagens que acendem 2, 9 e 4. Também são regiões, não colisão.
+  const rolotes = [
+    { letra: '2', x: 140, y: 150, raio: 15, aceso: false },
+    { letra: '9', x: 200, y: 132, raio: 15, aceso: false },
+    { letra: '4', x: 260, y: 150, raio: 15, aceso: false },
+  ];
+
+  // --- flippers ------------------------------------------------------------
+  // O comprimento do flipper é o que regula a dificuldade da mesa inteira,
+  // porque define o vão que sobra no meio — o único lugar por onde a bola
+  // drena. Foi escolhido por varredura, medindo o tempo de vida da bola com um
+  // jogador simulado que tem 90 ms de reação e erra 15% das vezes. A varredura
+  // foi REFEITA depois que a portinhola e a casca dos arcos foram corrigidas,
+  // porque a medição anterior tinha sido tirada numa mesa em que a bola nem
+  // chegava a subir a calha:
+  //
+  //     62 px -> mediana 37 s, mas com cauda de 103 s
+  //     58 px -> mediana 39 s      <- escolhido
+  //     54 px -> mediana 27 s
+  //     50 px -> mediana 27 s
+  //     46 px -> mediana 26 s
+  //
+  // Abaixo de 58 a curva satura: o vão deixa de ser o que limita, e o que
+  // sobra é a bola escapar por outro caminho. Acima, a cauda estica.
+  //
+  // A perícia muda o resultado, que é o teste que importa (20 partidas cada):
+  //
+  //     nunca aciona o flipper -> mediana 11 s
+  //     jogador ruim           -> mediana 31 s
+  //     jogador médio          -> mediana 35 s
+  //     jogador bom            -> mediana 46 s
+  //
+  // Medir com jogador PERFEITO não servia: entre 46 e 42 px o resultado
+  // saltava de 50 s para 3,8 s, uma falésia. Um oráculo que aciona no quadro
+  // exato ou cobre o vão ou não cobre — não existe meio termo. O meio termo
+  // aparece quando o jogador tem reação e erro, como gente.
+  const flippers = [
+    F.Flipper(118, 624, 58, 8, 0.50, -0.52, 'esq'),
+    F.Flipper(282, 624, 58, 8, Math.PI - 0.50, Math.PI + 0.52, 'dir'),
+  ];
+
+  return {
+    largura: LARGURA,
+    altura: ALTURA,
+    raioBola: RAIO_BOLA,
+    linhaDeDreno: LINHA_DE_DRENO,
+    pecas: pecas,
+    flippers: flippers,
+    alvos: alvos,
+    buraco: buraco,
+    rolotes: rolotes,
+    // Onde a bola nasce e para onde o lançador aponta.
+    calha: { x: 365, y: 660, forcaMinima: 780, forcaMaxima: 1750 },
+    // Miolo maciço das peças, para o teste de varredura saber quais pontos da
+    // grade não são espaço jogável. Os segmentos do motor são linhas de dois
+    // lados: uma bola largada DENTRO do triângulo do slingshot fica presa lá,
+    // e isso não é defeito da mesa — é um ponto onde bola nenhuma chega.
+    solidos: [
+      [[108, 500], [158, 556], [108, 556]],
+      [[292, 500], [242, 556], [292, 556]],
+    ],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Missões e patentes
+// ---------------------------------------------------------------------------
+
+// Cada missão tem um alvo contável e um prazo. O tipo diz o que conta.
+//
+// Os números NÃO foram escolhidos por parecerem difíceis. A primeira versão
+// foi, e o resultado medido em 40 partidas foi 3 missões cumpridas em 52
+// abertas — 39 de 40 partidas terminaram como RECRUTA, com a escada de oito
+// patentes servindo de enfeite. Uma missão que quase ninguém cumpre não é
+// desafio, é decoração.
+//
+// A recalibragem partiu das taxas medidas com jogador médio, por minuto:
+//
+//     slingshot 15,3 · cogumelo 9,3 · alvo 6,6 · rolote 3,5 · doca 1,3
+//
+// Cada alvo é a taxa vezes o prazo, com folga apertando conforme a escada
+// sobe. Medindo cada missão isolada (travando a escada nela e jogando até o
+// fim, com jogador médio), a rampa ficou assim:
+//
+//     1 SONDA PERDIDA 98%  ·  2 CAMPO DE DESTROCOS 90%  ·  3 REATOR 76%
+//     4 VARREDURA 52%  ·  5 ENXAME 73%  ·  6 DOCAGEM 54%
+//     7 ESCUDO ROMPIDO 75%  ·  8 SALTO CEGO 43%
+//
+// DOCAGEM chegou a pedir 3 encaixes em 60 s: 0 de 5. A doca pega a bola 1,3
+// vez por minuto, então 3 era pedir o impossível, não pedir difícil.
+const MISSOES = [
+  { nome: 'SONDA PERDIDA',      tipo: 'cogumelo', alvo: 5,  tempo: 35, premio: 12000 },
+  { nome: 'CAMPO DE DESTROCOS', tipo: 'alvo',     alvo: 4,  tempo: 40, premio: 18000 },
+  { nome: 'REATOR INSTAVEL',    tipo: 'sling',    alvo: 6,  tempo: 30, premio: 14000 },
+  { nome: 'VARREDURA',          tipo: 'rolote',   alvo: 4,  tempo: 50, premio: 16000 },
+  { nome: 'ENXAME',             tipo: 'cogumelo', alvo: 14, tempo: 55, premio: 22000 },
+  { nome: 'DOCAGEM',            tipo: 'buraco',   alvo: 2,  tempo: 55, premio: 25000 },
+  { nome: 'ESCUDO ROMPIDO',     tipo: 'alvo',     alvo: 10, tempo: 60, premio: 30000 },
+  { nome: 'SALTO CEGO',         tipo: 'sling',    alvo: 12, tempo: 40, premio: 28000 },
+];
+
+const PATENTES = [
+  { nome: 'RECRUTA',    missoes: 0 },
+  { nome: 'CADETE',     missoes: 1 },
+  { nome: 'ASPIRANTE',  missoes: 2 },
+  { nome: 'TENENTE',    missoes: 3 },
+  { nome: 'CAPITAO',    missoes: 4 },
+  { nome: 'COMODORO',   missoes: 5 },
+  { nome: 'ALMIRANTE',  missoes: 6 },
+  { nome: 'COMANDANTE', missoes: 8 },
+];
+
+const PONTOS = {
+  cogumelo: 120,
+  sling: 60,
+  alvo: 600,
+  bancoCompleto: 6000,
+  rolote: 400,
+  roloteCompleto: 9000,
+  buraco: 2500,
+};
+
+// ---------------------------------------------------------------------------
+// Partida
+// ---------------------------------------------------------------------------
+
+function Jogo(opcoes) {
+  opcoes = opcoes || {};
+  this.mesa = criarMesa();
+  this.bolas = [];
+  this.aoEvento = opcoes.aoEvento || function () {};
+  this.reiniciar();
+}
+
+Jogo.prototype.reiniciar = function () {
+  this.pontos = 0;
+  this.bolasRestantes = 3;
+  this.missoesConcluidas = 0;
+  this.missaoAtual = null;
+  this.tempoDaMissao = 0;
+  this.contadorDaMissao = 0;
+  this.proximaMissao = 0;
+  this.multiplicador = 1;
+  this.estado = 'lancamento';        // lancamento | jogando | bola_perdida | fim
+  this.forcaDoLancador = 0;
+  this.carregandoLancador = false;
+  this.mensagem = 'APERTE PARA LANCAR';
+  this.tempoDaMensagem = 3;
+  this.bolas = [];
+  for (const alvo of this.mesa.alvos) alvo.ativo = true;
+  for (const r of this.mesa.rolotes) r.aceso = false;
+  this.novaBola();
+};
+
+Jogo.prototype.patente = function () {
+  let atual = PATENTES[0];
+  for (const p of PATENTES) {
+    if (this.missoesConcluidas >= p.missoes) atual = p;
+  }
+  return atual.nome;
+};
+
+Jogo.prototype.novaBola = function () {
+  const c = this.mesa.calha;
+  const bola = F.Bola(c.x, c.y, this.mesa.raioBola);
+  this.bolas = [bola];
+  this.estado = 'lancamento';
+  this.forcaDoLancador = 0;
+};
+
+Jogo.prototype.carregarLancador = function () {
+  if (this.estado !== 'lancamento') return;
+  this.carregandoLancador = true;
+};
+
+Jogo.prototype.soltarLancador = function () {
+  if (this.estado !== 'lancamento' || !this.carregandoLancador) return;
+  const c = this.mesa.calha;
+  const forca = c.forcaMinima + (c.forcaMaxima - c.forcaMinima) * this.forcaDoLancador;
+  this.bolas[0].v = F.vec(0, -forca);
+  this.carregandoLancador = false;
+  this.forcaDoLancador = 0;
+  this.estado = 'jogando';
+  this.aoEvento({ tipo: 'lancamento', forca: forca });
+  // Toda bola sai com missão. Sem isto metade das partidas terminava sem que o
+  // jogador visse uma missão sequer: a doca abria 1,2 por partida e a partida
+  // inteira dura 48 s. A escada de patentes é a progressão do jogo — se ela
+  // não aparece na primeira bola, ela não existe.
+  if (!this.missaoAtual) this.iniciarMissao();
+};
+
+Jogo.prototype.acionarFlipper = function (lado, acionado) {
+  for (const f of this.mesa.flippers) {
+    if (f.lado === lado) f.acionado = acionado;
+  }
+};
+
+/// Empurrão na mesa. Ajuda a bola presa, e como em mesa de verdade tem
+/// limite: passar do ponto é falta e trava os flippers por um instante.
+Jogo.prototype.empurrar = function (direcao) {
+  if (this.estado !== 'jogando') return;
+  for (const b of this.bolas) {
+    if (!b.viva || b.presa) continue;
+    b.v.x += direcao * 190;
+    b.v.y -= 120;
+  }
+  this.aoEvento({ tipo: 'empurrao' });
+};
+
+Jogo.prototype.passo = function (dt) {
+  if (this.estado === 'fim') return;
+
+  if (this.tempoDaMensagem > 0) {
+    this.tempoDaMensagem -= dt;
+    if (this.tempoDaMensagem <= 0) this.mensagem = '';
+  }
+
+  if (this.carregandoLancador) {
+    this.forcaDoLancador = Math.min(1, this.forcaDoLancador + dt * 1.5);
+  }
+
+  if (this.estado === 'lancamento') {
+    // A bola espera no lançador; só a gravidade a mantém encostada.
+    return;
+  }
+
+  // Relógio da missão
+  if (this.missaoAtual) {
+    this.tempoDaMissao -= dt;
+    if (this.tempoDaMissao <= 0) this.falharMissao();
+  }
+
+  const eu = this;
+  F.MotorFisica.passo(this.mesa, this.bolas, dt, function (peca, bola, forca) {
+    eu.contabilizar(peca, bola, forca);
+  });
+
+  this.verificarRegioes();
+  this.verificarDreno(dt);
+};
+
+/// Pontuação e contadores. A física chama isto a cada contato.
+Jogo.prototype.contabilizar = function (peca, bola, forca) {
+  if (!peca.id || forca < 40) return;      // roçar não conta
+
+  if (peca.id === 'cogumelo') {
+    this.somar(PONTOS.cogumelo);
+    this.contarParaMissao('cogumelo');
+    this.aoEvento({ tipo: 'cogumelo', x: peca.centro.x, y: peca.centro.y, forca: forca });
+    return;
+  }
+
+  if (peca.id === 'sling_esq' || peca.id === 'sling_dir') {
+    this.somar(PONTOS.sling);
+    this.contarParaMissao('sling');
+    this.aoEvento({ tipo: 'sling', lado: peca.id, forca: forca });
+    return;
+  }
+
+  if (peca.id && peca.id.startsWith('alvo')) {
+    peca.ativo = false;
+    this.somar(PONTOS.alvo);
+    this.contarParaMissao('alvo');
+    this.aoEvento({ tipo: 'alvo', indice: peca.indiceDoAlvo });
+
+    if (this.mesa.alvos.every(function (a) { return !a.ativo; })) {
+      this.somar(PONTOS.bancoCompleto);
+      this.multiplicador = Math.min(this.multiplicador + 1, 8);
+      this.anunciar('BANCO LIMPO  x' + this.multiplicador);
+      for (const a of this.mesa.alvos) a.ativo = true;
+      this.aoEvento({ tipo: 'banco_completo' });
+      // Limpar o banco também abre missão. A doca sozinha abria 1,1 missão por
+      // partida, pouco demais para uma escada de oito patentes ser escada.
+      if (!this.missaoAtual) this.iniciarMissao();
+    }
+    return;
+  }
+
+  if (forca > 260) {
+    this.aoEvento({ tipo: 'parede', forca: forca });
+  }
+};
+
+Jogo.prototype.verificarRegioes = function () {
+  for (const bola of this.bolas) {
+    if (!bola.viva || bola.presa) continue;
+
+    // rolotes do topo
+    for (const r of this.mesa.rolotes) {
+      const dx = bola.p.x - r.x;
+      const dy = bola.p.y - r.y;
+      if (!r.aceso && dx * dx + dy * dy < r.raio * r.raio) {
+        r.aceso = true;
+        this.somar(PONTOS.rolote);
+        this.contarParaMissao('rolote');
+        this.aoEvento({ tipo: 'rolote', letra: r.letra });
+
+        if (this.mesa.rolotes.every(function (x) { return x.aceso; })) {
+          this.somar(PONTOS.roloteCompleto);
+          this.bolasRestantes += 1;
+          this.anunciar('2 9 4 COMPLETO  BOLA EXTRA');
+          for (const x of this.mesa.rolotes) x.aceso = false;
+          this.aoEvento({ tipo: 'rolote_completo' });
+          if (!this.missaoAtual) this.iniciarMissao();
+        }
+      }
+    }
+
+    // buraco de missão
+    const b = this.mesa.buraco;
+    const dx = bola.p.x - b.x;
+    const dy = bola.p.y - b.y;
+    if (dx * dx + dy * dy < b.raio * b.raio) {
+      this.entrarNoBuraco(bola);
+    }
+  }
+};
+
+Jogo.prototype.entrarNoBuraco = function (bola) {
+  bola.presa = true;
+  bola.v = F.vec(0, 0);
+  bola.p = F.vec(this.mesa.buraco.x, this.mesa.buraco.y);
+  this.somar(PONTOS.buraco);
+  this.contarParaMissao('buraco');
+  this.aoEvento({ tipo: 'buraco' });
+
+  if (!this.missaoAtual) this.iniciarMissao();
+
+  // Devolve a bola ao campo depois de um instante. Quem conta o tempo é o
+  // laço do jogo, não um timer do navegador — assim o teste no Node também
+  // vê a bola voltar.
+  bola.tempoNoBuraco = 1.1;
+};
+
+Jogo.prototype.iniciarMissao = function () {
+  const m = MISSOES[this.proximaMissao % MISSOES.length];
+  this.missaoAtual = m;
+  this.tempoDaMissao = m.tempo;
+  this.contadorDaMissao = 0;
+  this.anunciar('MISSAO: ' + m.nome);
+  this.aoEvento({ tipo: 'missao_inicio', missao: m });
+};
+
+Jogo.prototype.contarParaMissao = function (tipo) {
+  if (!this.missaoAtual || this.missaoAtual.tipo !== tipo) return;
+  this.contadorDaMissao += 1;
+  if (this.contadorDaMissao >= this.missaoAtual.alvo) this.concluirMissao();
+};
+
+Jogo.prototype.concluirMissao = function () {
+  const m = this.missaoAtual;
+  this.somar(m.premio);
+  this.missoesConcluidas += 1;
+  this.proximaMissao += 1;
+  this.missaoAtual = null;
+  this.anunciar('MISSAO CUMPRIDA  ' + this.patente());
+  this.aoEvento({ tipo: 'missao_fim', missao: m, sucesso: true });
+
+  // A cada três missões, multibola: duas bolas extras entram pelo buraco.
+  if (this.missoesConcluidas % 3 === 0) this.iniciarMultibola();
+};
+
+Jogo.prototype.falharMissao = function () {
+  const m = this.missaoAtual;
+  this.missaoAtual = null;
+  this.tempoDaMissao = 0;
+  this.anunciar('MISSAO PERDIDA');
+  this.aoEvento({ tipo: 'missao_fim', missao: m, sucesso: false });
+};
+
+Jogo.prototype.iniciarMultibola = function () {
+  const b = this.mesa.buraco;
+  for (let i = 0; i < 2; i++) {
+    const extra = F.Bola(b.x - 14 + i * 28, b.y + 30, this.mesa.raioBola);
+    extra.v = F.vec((i === 0 ? -1 : 1) * 160, 260);
+    this.bolas.push(extra);
+  }
+  this.anunciar('MULTIBOLA');
+  this.aoEvento({ tipo: 'multibola' });
+};
+
+Jogo.prototype.verificarDreno = function (dt) {
+  for (const bola of this.bolas) {
+    if (!bola.viva) continue;
+
+    if (bola.presa) {
+      bola.tempoNoBuraco -= dt;
+      if (bola.tempoNoBuraco <= 0) {
+        bola.presa = false;
+        // Cospe para a esquerda e para baixo, de volta ao campo.
+        bola.p = F.vec(this.mesa.buraco.x - 4, this.mesa.buraco.y + 26);
+        bola.v = F.vec(-120, 240);
+      }
+      continue;
+    }
+
+    if (bola.p.y > this.mesa.linhaDeDreno) {
+      bola.viva = false;
+      this.aoEvento({ tipo: 'dreno' });
+    }
+  }
+
+  const vivas = this.bolas.filter(function (b) { return b.viva; });
+  if (vivas.length > 0) {
+    this.bolas = vivas;
+    return;
+  }
+
+  // Última bola perdida.
+  //
+  // A missão NÃO é cancelada aqui, e essa é uma escolha contra a convenção:
+  // em mesa de verdade o modo acaba quando a bola cai. Aqui a bola dura uma
+  // mediana de 16 s e a missão tem prazo de 35 a 60 s, então cancelar no ralo
+  // significava que missão nenhuma chegava ao fim — 9 cumpridas em 58 abertas,
+  // e 33 de 40 partidas terminando ainda como RECRUTA.
+  //
+  // O relógio já pausa enquanto a bola espera no lançador, então a missão
+  // continua de onde parou, sem tempo perdido.
+  this.bolasRestantes -= 1;
+  this.multiplicador = 1;
+  if (this.bolasRestantes <= 0) {
+    this.estado = 'fim';
+    this.anunciar('FIM DE JOGO');
+    this.aoEvento({ tipo: 'fim' });
+  } else {
+    this.novaBola();
+    this.anunciar('BOLA ' + (4 - this.bolasRestantes));
+  }
+};
+
+Jogo.prototype.somar = function (valor) {
+  this.pontos += valor * this.multiplicador;
+};
+
+Jogo.prototype.anunciar = function (texto) {
+  this.mensagem = texto;
+  this.tempoDaMensagem = 2.6;
+};
+
+// ---------------------------------------------------------------------------
+
+const API_MESA = {
+  LARGURA, ALTURA, RAIO_BOLA, LINHA_DE_DRENO,
+  criarMesa, Jogo, MISSOES, PATENTES, PONTOS,
+};
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = API_MESA;
+} else if (typeof window !== 'undefined') {
+  window.MesaPinball = API_MESA;
+}
+
+</script>
+<script>
+// ===== desenho.js =====
+//  desenho.js — Órbita 294
+//
+//  Tudo o que aparece na tela. Separado da física e das regras de propósito:
+//  `fisica.js` e `mesa.js` rodam no Node e são medidos, este arquivo não roda
+//  fora do navegador e não precisa rodar — se ele estiver errado, dá para ver.
+//
+//  A mesa tem 400 × 780 em unidades próprias. O canvas recebe uma faixa de HUD
+//  em cima e a mesa embaixo; quem estica para o tamanho da tela é o CSS, então
+//  aqui dentro nada depende do aparelho.
+
+'use strict';
+
+const HUD_ALTURA = 96;
+const MESA_LARGURA = 400;
+const MESA_ALTURA = 780;
+const TELA_LARGURA = MESA_LARGURA;
+const TELA_ALTURA = HUD_ALTURA + MESA_ALTURA;
+
+// Paleta. Azul de fundo, âmbar para o que pontua, ciano para o que é estrutura.
+const COR = {
+  fundo1: '#05070f',
+  fundo2: '#0d1330',
+  vidro: 'rgba(120,180,255,0.05)',
+  moldura: '#2f4a7a',
+  molduraLuz: '#7fb2ff',
+  funil: '#24406e',
+  cogumelo: '#ff9f2e',
+  cogumeloLuz: '#ffe6b0',
+  sling: '#ff4d6d',
+  poste: '#9fb6d6',
+  alvo: '#4de2c0',
+  alvoApagado: '#1d3a45',
+  rolote: '#6f7fa8',
+  roloteAceso: '#ffe36e',
+  buraco: '#120a20',
+  buracoAro: '#a06bff',
+  flipper: '#e8eef8',
+  flipperBase: '#6f86b0',
+  bola: '#f2f6ff',
+  texto: '#cfe2ff',
+  textoFraco: '#5d76a8',
+  destaque: '#ffcf5c',
+};
+
+// ---------------------------------------------------------------------------
+// Fundo: estrelas fixas, sorteadas uma vez com semente própria.
+//
+// Semente fixa porque estrela que muda de lugar a cada quadro vira chuvisco.
+// ---------------------------------------------------------------------------
+
+function gerarEstrelas() {
+  let s = 294;
+  const proximo = function () {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const estrelas = [];
+  for (let i = 0; i < 90; i++) {
+    estrelas.push({
+      x: proximo() * MESA_LARGURA,
+      y: proximo() * MESA_ALTURA,
+      r: 0.4 + proximo() * 1.1,
+      brilho: 0.15 + proximo() * 0.5,
+      fase: proximo() * Math.PI * 2,
+    });
+  }
+  return estrelas;
+}
+
+const ESTRELAS = gerarEstrelas();
+
+// ---------------------------------------------------------------------------
+// Efeitos: faíscas e números que sobem. Vivem aqui, não no jogo, porque não
+// mudam nada da partida — é só o que o olho precisa para saber que acertou.
+// ---------------------------------------------------------------------------
+
+function Efeitos() {
+  this.faiscas = [];
+  this.numeros = [];
+  this.tremor = 0;
+}
+
+Efeitos.prototype.faisca = function (x, y, cor, forca) {
+  this.faiscas.push({ x: x, y: y, cor: cor, t: 0,
+                      raio: 12 + Math.min(forca / 60, 22) });
+};
+
+Efeitos.prototype.numero = function (x, y, texto, cor) {
+  this.numeros.push({ x: x, y: y, texto: texto, cor: cor, t: 0 });
+};
+
+Efeitos.prototype.sacudir = function (quanto) {
+  this.tremor = Math.min(this.tremor + quanto, 9);
+};
+
+Efeitos.prototype.passo = function (dt) {
+  for (let i = this.faiscas.length - 1; i >= 0; i--) {
+    this.faiscas[i].t += dt;
+    if (this.faiscas[i].t > 0.34) this.faiscas.splice(i, 1);
+  }
+  for (let i = this.numeros.length - 1; i >= 0; i--) {
+    this.numeros[i].t += dt;
+    if (this.numeros[i].t > 0.9) this.numeros.splice(i, 1);
+  }
+  this.tremor = Math.max(0, this.tremor - dt * 30);
+};
+
+// ---------------------------------------------------------------------------
+// Desenho
+// ---------------------------------------------------------------------------
+
+function Desenho(canvas) {
+  this.ctx = canvas.getContext('2d');
+  this.canvas = canvas;
+  canvas.width = TELA_LARGURA;
+  canvas.height = TELA_ALTURA;
+  this.tempo = 0;
+  // Rastro da bola: as últimas posições. É o que dá leitura de velocidade
+  // numa bola de 18 px que atravessa a tela em três quadros.
+  this.rastros = new Map();
+}
+
+Desenho.prototype.quadro = function (jogo, efeitos, dt) {
+  const ctx = this.ctx;
+  this.tempo += dt;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, TELA_LARGURA, TELA_ALTURA);
+
+  this.hud(jogo);
+
+  ctx.save();
+  const t = efeitos.tremor;
+  ctx.translate(t ? (Math.random() - 0.5) * t : 0,
+                HUD_ALTURA + (t ? (Math.random() - 0.5) * t : 0));
+  this.fundo();
+  this.mesa(jogo);
+  this.bolas(jogo, dt);
+  this.efeitos(efeitos);
+  this.mensagem(jogo);
+  ctx.restore();
+};
+
+/// Contorno do tabuleiro: cúpula em cima, retângulo embaixo. É o mesmo
+/// caminho usado para preencher, para recortar e para contornar, para que
+/// borda e piso nunca saiam de registro.
+Desenho.prototype.contornoDaMesa = function () {
+  const ctx = this.ctx;
+  ctx.beginPath();
+  ctx.moveTo(18, 190);
+  ctx.arc(200, 190, 182, Math.PI, Math.PI * 2);
+  ctx.lineTo(382, 740);
+  ctx.lineTo(18, 740);
+  ctx.closePath();
+};
+
+Desenho.prototype.fundo = function () {
+  const ctx = this.ctx;
+  ctx.fillStyle = '#03050b';
+  ctx.fillRect(0, 0, MESA_LARGURA, MESA_ALTURA);
+
+  ctx.save();
+  this.contornoDaMesa();
+  ctx.clip();
+
+  const g = ctx.createLinearGradient(0, 0, 0, MESA_ALTURA);
+  g.addColorStop(0, COR.fundo2);
+  g.addColorStop(0.55, COR.fundo1);
+  g.addColorStop(1, '#0a0d1c');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, MESA_LARGURA, MESA_ALTURA);
+
+  for (const e of ESTRELAS) {
+    const p = e.brilho * (0.72 + 0.28 * Math.sin(this.tempo * 1.4 + e.fase));
+    ctx.fillStyle = 'rgba(200,225,255,' + p.toFixed(3) + ')';
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Halo do ninho de cogumelos, para o olho achar o alvo principal.
+  const halo = ctx.createRadialGradient(250, 272, 10, 250, 272, 130);
+  halo.addColorStop(0, 'rgba(255,159,46,0.10)');
+  halo.addColorStop(1, 'rgba(255,159,46,0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(100, 130, 300, 290);
+
+  // Calha do lançador: um tom próprio, senão ela some no fundo e a barra de
+  // força fica solta no vazio.
+  ctx.fillStyle = 'rgba(80,120,190,0.07)';
+  ctx.fillRect(348, 236, 34, 490);
+
+  // O RALO. Sem isto o fundo da mesa é um retângulo preto e nada diz que a
+  // bola ali está perdida — e é a única informação que o jogador precisa ter
+  // sem pensar.
+  const ralo = ctx.createLinearGradient(0, 640, 0, 740);
+  ralo.addColorStop(0, 'rgba(255,60,80,0)');
+  ralo.addColorStop(1, 'rgba(255,60,80,0.16)');
+  ctx.fillStyle = ralo;
+  ctx.fillRect(0, 640, MESA_LARGURA, 100);
+
+  ctx.strokeStyle = 'rgba(255,90,110,0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([8, 7]);
+  ctx.lineDashOffset = this.tempo * 10;
+  ctx.beginPath();
+  ctx.moveTo(20, 726);
+  ctx.lineTo(340, 726);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.restore();
+
+  // Borda do tabuleiro.
+  this.contornoDaMesa();
+  ctx.strokeStyle = '#1b2c4e';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+};
+
+Desenho.prototype.mesa = function (jogo) {
+  const ctx = this.ctx;
+  const mesa = jogo.mesa;
+
+  // Miolo maciço das peças — os mesmos polígonos que o teste de varredura usa
+  // para saber onde não há espaço jogável. Desenhar a partir dessa lista
+  // garante que o que se vê cheio é exatamente o que a bola não atravessa.
+  for (const poli of mesa.solidos) {
+    ctx.beginPath();
+    ctx.moveTo(poli[0][0], poli[0][1]);
+    for (let i = 1; i < poli.length; i++) ctx.lineTo(poli[i][0], poli[i][1]);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(70,26,48,0.85)';
+    ctx.fill();
+  }
+
+  // --- peças estruturais ---
+  for (const peca of mesa.pecas) {
+    if (peca.tipo === 'arco') {
+      ctx.strokeStyle = peca.id === 'funil' ? COR.funil : COR.moldura;
+      ctx.lineWidth = peca.id === 'funil' ? 5 : 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(peca.centro.x, peca.centro.y, peca.raio,
+              peca.anguloInicial, peca.anguloFinal);
+      ctx.stroke();
+      // Fio de luz por dentro do arco.
+      ctx.strokeStyle = 'rgba(127,178,255,0.22)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(peca.centro.x, peca.centro.y, peca.raio - 4,
+              peca.anguloInicial, peca.anguloFinal);
+      ctx.stroke();
+      continue;
+    }
+
+    if (peca.tipo === 'segmento') {
+      if (peca.id && peca.id.startsWith('alvo')) continue;   // desenhados depois
+      this.segmento(peca);
+      continue;
+    }
+
+    if (peca.tipo === 'circulo') {
+      if (peca.id === 'cogumelo') continue;                  // desenhados depois
+      ctx.fillStyle = COR.poste;
+      ctx.beginPath();
+      ctx.arc(peca.centro.x, peca.centro.y, peca.raio, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.beginPath();
+      ctx.arc(peca.centro.x - peca.raio * 0.3, peca.centro.y - peca.raio * 0.3,
+              peca.raio * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  this.rolotes(mesa);
+  this.buraco(mesa);
+  this.alvos(mesa);
+  this.cogumelos(mesa);
+  this.flippers(mesa);
+  this.lancador(jogo);
+};
+
+Desenho.prototype.segmento = function (peca) {
+  const ctx = this.ctx;
+  let cor = COR.moldura, largura = 5;
+  if (peca.id === 'sling_esq' || peca.id === 'sling_dir') { cor = COR.sling; largura = 7; }
+  else if (peca.id === 'portinhola') { cor = '#3a5c96'; largura = 3; }
+  else if (peca.id === 'calha') { cor = '#22345c'; largura = 5; }
+
+  ctx.strokeStyle = cor;
+  ctx.lineWidth = largura;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(peca.a.x, peca.a.y);
+  ctx.lineTo(peca.b.x, peca.b.y);
+  ctx.stroke();
+
+  if (peca.impulso) {
+    ctx.strokeStyle = 'rgba(255,120,150,0.35)';
+    ctx.lineWidth = largura + 6;
+    ctx.stroke();
+  }
+};
+
+Desenho.prototype.cogumelos = function (mesa) {
+  const ctx = this.ctx;
+  for (const peca of mesa.pecas) {
+    if (peca.id !== 'cogumelo') continue;
+    const c = peca.centro;
+    const pulso = 0.5 + 0.5 * Math.sin(this.tempo * 3 + c.x * 0.05);
+
+    const g = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, peca.raio + 10);
+    g.addColorStop(0, 'rgba(255,215,140,0.9)');
+    g.addColorStop(0.55, 'rgba(255,159,46,0.35)');
+    g.addColorStop(1, 'rgba(255,159,46,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, peca.raio + 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = COR.cogumelo;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, peca.raio, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255,230,176,' + (0.4 + pulso * 0.5).toFixed(2) + ')';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, peca.raio - 4, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = COR.cogumeloLuz;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, peca.raio * 0.35, 0, Math.PI * 2);
+    ctx.fill();
+  }
+};
+
+Desenho.prototype.alvos = function (mesa) {
+  const ctx = this.ctx;
+  for (const alvo of mesa.alvos) {
+    ctx.strokeStyle = alvo.ativo ? COR.alvo : COR.alvoApagado;
+    ctx.lineWidth = alvo.ativo ? 8 : 4;
+    ctx.lineCap = 'round';
+    if (alvo.ativo) {
+      ctx.shadowColor = COR.alvo;
+      ctx.shadowBlur = 10;
+    }
+    ctx.beginPath();
+    ctx.moveTo(alvo.a.x, alvo.a.y);
+    ctx.lineTo(alvo.b.x, alvo.b.y);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+};
+
+Desenho.prototype.rolotes = function (mesa) {
+  const ctx = this.ctx;
+  for (const r of mesa.rolotes) {
+    ctx.strokeStyle = r.aceso ? COR.roloteAceso : COR.rolote;
+    ctx.lineWidth = 2;
+    if (r.aceso) { ctx.shadowColor = COR.roloteAceso; ctx.shadowBlur = 12; }
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, r.raio, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = r.aceso ? COR.roloteAceso : COR.rolote;
+    ctx.font = 'bold 16px ui-monospace, Menlo, Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(r.letra, r.x, r.y + 1);
+  }
+};
+
+/// A doca. O círculo tracejado é o RAIO DE TRAÇÃO — a bola é capturada quando
+/// o centro dela entra ali, mesmo sem tocar a parede em U. Desenhar o raio de
+/// verdade importa: sem ele a bola some do nada, e o jogador não aprende onde
+/// mirar.
+Desenho.prototype.buraco = function (mesa) {
+  const ctx = this.ctx;
+  const b = mesa.buraco;
+
+  const campo = ctx.createRadialGradient(b.x, b.y, b.raio * 0.4, b.x, b.y, b.raio);
+  campo.addColorStop(0, 'rgba(160,107,255,0.05)');
+  campo.addColorStop(1, 'rgba(160,107,255,0.20)');
+  ctx.fillStyle = campo;
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, b.raio, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(160,107,255,0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([5, 5]);
+  ctx.lineDashOffset = -this.tempo * 14;
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, b.raio, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // A boca em si, no meio do campo.
+  const bocaR = 15;
+  const g = ctx.createRadialGradient(b.x, b.y, 2, b.x, b.y, bocaR + 5);
+  g.addColorStop(0, '#000');
+  g.addColorStop(0.7, COR.buraco);
+  g.addColorStop(1, 'rgba(160,107,255,0.30)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, bocaR + 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = COR.buracoAro;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, bocaR, 0, Math.PI * 2);
+  ctx.stroke();
+};
+
+Desenho.prototype.flippers = function (mesa) {
+  const ctx = this.ctx;
+  for (const f of mesa.flippers) {
+    const ponta = Fisica.pontaDoFlipper(f);
+    ctx.lineCap = 'round';
+
+    ctx.strokeStyle = COR.flipperBase;
+    ctx.lineWidth = f.raio * 2 + 4;
+    ctx.beginPath();
+    ctx.moveTo(f.pivo.x, f.pivo.y);
+    ctx.lineTo(ponta.x, ponta.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = COR.flipper;
+    ctx.lineWidth = f.raio * 2 - 2;
+    ctx.beginPath();
+    ctx.moveTo(f.pivo.x, f.pivo.y);
+    ctx.lineTo(ponta.x, ponta.y);
+    ctx.stroke();
+
+    ctx.fillStyle = COR.flipperBase;
+    ctx.beginPath();
+    ctx.arc(f.pivo.x, f.pivo.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+};
+
+Desenho.prototype.lancador = function (jogo) {
+  const ctx = this.ctx;
+  const c = jogo.mesa.calha;
+  // A haste do lançador AFUNDA conforme a força carrega. É a única indicação
+  // de força que fica dentro da calha, onde o olho já está.
+  const topo = 694 + 24 * jogo.forcaDoLancador;
+
+  ctx.strokeStyle = '#3a5177';
+  ctx.lineWidth = 12;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(c.x, 716);
+  ctx.lineTo(c.x, topo);
+  ctx.stroke();
+  ctx.strokeStyle = '#6d86b6';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(c.x, 716);
+  ctx.lineTo(c.x, topo);
+  ctx.stroke();
+
+  // Barra de força ao lado da calha.
+  if (jogo.estado === 'lancamento') {
+    const x = 392;
+    ctx.fillStyle = 'rgba(255,255,255,0.10)';
+    ctx.fillRect(x - 3, 560, 6, 120);
+    const h = 120 * jogo.forcaDoLancador;
+    const g = ctx.createLinearGradient(0, 680 - h, 0, 680);
+    g.addColorStop(0, '#ff5d5d');
+    g.addColorStop(1, '#ffd166');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - 3, 680 - h, 6, h);
+  }
+};
+
+Desenho.prototype.bolas = function (jogo, dt) {
+  const ctx = this.ctx;
+  const vistos = new Set();
+
+  for (let i = 0; i < jogo.bolas.length; i++) {
+    const b = jogo.bolas[i];
+    if (!b.viva) continue;
+    vistos.add(i);
+    let rastro = this.rastros.get(i);
+    if (!rastro) { rastro = []; this.rastros.set(i, rastro); }
+    rastro.push({ x: b.p.x, y: b.p.y });
+    if (rastro.length > 7) rastro.shift();
+
+    for (let k = 0; k < rastro.length - 1; k++) {
+      const a = (k + 1) / rastro.length * 0.30;
+      ctx.fillStyle = 'rgba(180,210,255,' + a.toFixed(3) + ')';
+      ctx.beginPath();
+      ctx.arc(rastro[k].x, rastro[k].y, b.raio * (0.4 + 0.6 * k / rastro.length),
+              0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const g = ctx.createRadialGradient(b.p.x - 3, b.p.y - 4, 1,
+                                       b.p.x, b.p.y, b.raio);
+    g.addColorStop(0, '#ffffff');
+    g.addColorStop(0.5, COR.bola);
+    g.addColorStop(1, '#7f93bb');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(b.p.x, b.p.y, b.raio, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (const chave of Array.from(this.rastros.keys())) {
+    if (!vistos.has(chave)) this.rastros.delete(chave);
+  }
+};
+
+Desenho.prototype.efeitos = function (efeitos) {
+  const ctx = this.ctx;
+
+  for (const f of efeitos.faiscas) {
+    const p = f.t / 0.34;
+    ctx.strokeStyle = f.cor.replace('ALFA', (1 - p).toFixed(2));
+    ctx.lineWidth = 3 * (1 - p) + 0.5;
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.raio * (0.4 + p * 1.1), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.font = 'bold 15px ui-monospace, Menlo, Consolas, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const n of efeitos.numeros) {
+    const p = n.t / 0.9;
+    ctx.fillStyle = n.cor.replace('ALFA', (1 - p).toFixed(2));
+    ctx.fillText(n.texto, n.x, n.y - p * 34);
+  }
+};
+
+Desenho.prototype.mensagem = function (jogo) {
+  if (!jogo.mensagem) return;
+  const ctx = this.ctx;
+  const y = 430;
+  ctx.font = 'bold 20px ui-monospace, Menlo, Consolas, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const largura = ctx.measureText(jogo.mensagem).width + 28;
+
+  ctx.fillStyle = 'rgba(5,10,25,0.82)';
+  ctx.fillRect(MESA_LARGURA / 2 - largura / 2, y - 20, largura, 40);
+  ctx.strokeStyle = COR.destaque;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(MESA_LARGURA / 2 - largura / 2, y - 20, largura, 40);
+
+  ctx.fillStyle = COR.destaque;
+  ctx.fillText(jogo.mensagem, MESA_LARGURA / 2, y + 1);
+};
+
+// ---------------------------------------------------------------------------
+
+Desenho.prototype.hud = function (jogo) {
+  const ctx = this.ctx;
+  ctx.fillStyle = '#070b16';
+  ctx.fillRect(0, 0, TELA_LARGURA, HUD_ALTURA);
+  ctx.strokeStyle = '#1c2b4d';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, HUD_ALTURA - 0.5);
+  ctx.lineTo(TELA_LARGURA, HUD_ALTURA - 0.5);
+  ctx.stroke();
+
+  ctx.textBaseline = 'middle';
+
+  // Pontuação
+  ctx.textAlign = 'left';
+  ctx.fillStyle = COR.textoFraco;
+  ctx.font = '10px ui-monospace, Menlo, Consolas, monospace';
+  ctx.fillText('PONTOS', 14, 18);
+  ctx.fillStyle = COR.texto;
+  ctx.font = 'bold 28px ui-monospace, Menlo, Consolas, monospace';
+  ctx.fillText(String(jogo.pontos).padStart(6, '0'), 14, 40);
+
+  // Patente e multiplicador
+  ctx.textAlign = 'right';
+  ctx.fillStyle = COR.textoFraco;
+  ctx.font = '10px ui-monospace, Menlo, Consolas, monospace';
+  ctx.fillText('PATENTE', TELA_LARGURA - 14, 18);
+  ctx.fillStyle = COR.destaque;
+  ctx.font = 'bold 15px ui-monospace, Menlo, Consolas, monospace';
+  ctx.fillText(jogo.patente(), TELA_LARGURA - 14, 38);
+
+  ctx.fillStyle = COR.textoFraco;
+  ctx.font = '11px ui-monospace, Menlo, Consolas, monospace';
+  ctx.fillText('x' + jogo.multiplicador + '   BOLA ' + Math.max(1, 4 - jogo.bolasRestantes) + '/3',
+               TELA_LARGURA - 14, 57);
+
+  // Missão em curso, com a barra de prazo. É a única informação da HUD que
+  // muda o que o jogador faz agora, então fica embaixo, mais perto da mesa.
+  const y = 76;
+  if (jogo.missaoAtual) {
+    const m = jogo.missaoAtual;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = COR.alvo;
+    ctx.font = 'bold 12px ui-monospace, Menlo, Consolas, monospace';
+    ctx.fillText(m.nome + '  ' + jogo.contadorDaMissao + '/' + m.alvo, 14, y);
+
+    const fracao = Math.max(0, jogo.tempoDaMissao / m.tempo);
+    ctx.fillStyle = 'rgba(255,255,255,0.10)';
+    ctx.fillRect(14, y + 10, TELA_LARGURA - 28, 4);
+    ctx.fillStyle = fracao < 0.25 ? '#ff5d5d' : COR.alvo;
+    ctx.fillRect(14, y + 10, (TELA_LARGURA - 28) * fracao, 4);
+  } else {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = COR.textoFraco;
+    ctx.font = '12px ui-monospace, Menlo, Consolas, monospace';
+    ctx.fillText('BURACO ROXO ABRE MISSAO', 14, y);
+  }
+};
+
+// ---------------------------------------------------------------------------
+
+const API_DESENHO = {
+  Desenho, Efeitos, COR, HUD_ALTURA, TELA_LARGURA, TELA_ALTURA,
+  MESA_LARGURA, MESA_ALTURA,
+};
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = API_DESENHO;
+} else if (typeof window !== 'undefined') {
+  window.DesenhoPinball = API_DESENHO;
+}
+
+</script>
+<script>
+// ===== som.js =====
+//  som.js — Órbita 294
+//
+//  Todo o som é sintetizado na hora, com Web Audio. Nenhum arquivo: o jogo
+//  inteiro tem que caber num HTML só, e um pacote de amostras de pinball
+//  pesaria mais que o resto somado.
+//
+//  Um pinball é percussão: o que se ouve é metal sendo golpeado. Isso se faz
+//  com ruído filtrado (a batida) mais um pedaço de tom que cai rápido (o
+//  corpo). Osciladores puros soam a videogame de 1980, ruído puro soa a
+//  estática; a mistura é que soa a mesa.
+//
+//  Regra que vale para tudo aqui: nada de nó guardado entre eventos. Cada
+//  pancada cria seus nós, agenda o envelope e some. O navegador coleta.
+
+'use strict';
+
+function Som() {
+  this.ctx = null;
+  this.mestre = null;
+  this.ligado = true;
+  this.ultimoParede = 0;
+  this.bufferRuido = null;
+}
+
+/// Só pode ser chamado de dentro de um gesto do usuário — é a regra dos
+/// navegadores para autoplay, e no iPhone ela é levada a sério.
+Som.prototype.acordar = function () {
+  if (this.ctx) {
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+    return;
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) { this.ligado = false; return; }
+  this.ctx = new AC();
+  this.mestre = this.ctx.createGain();
+  this.mestre.gain.value = 0.5;
+
+  // Um compressor no fim da cadeia. Em multibola três eventos caem no mesmo
+  // milissegundo e a soma estoura; sem ele o estouro vira estalo.
+  const comp = this.ctx.createDynamicsCompressor();
+  comp.threshold.value = -14;
+  comp.ratio.value = 6;
+  comp.attack.value = 0.003;
+  comp.release.value = 0.12;
+  this.mestre.connect(comp);
+  comp.connect(this.ctx.destination);
+
+  // Um segundo de ruído branco, gerado uma vez e reaproveitado em todas as
+  // pancadas. Gerar ruído a cada evento seria alocar 44 mil floats por batida.
+  const n = this.ctx.sampleRate;
+  this.bufferRuido = this.ctx.createBuffer(1, n, n);
+  const dados = this.bufferRuido.getChannelData(0);
+  let s = 1234567;
+  for (let i = 0; i < n; i++) {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    dados[i] = (s / 2147483648) - 1;
+  }
+};
+
+Som.prototype.alternar = function () {
+  this.ligado = !this.ligado;
+  if (this.mestre) {
+    this.mestre.gain.value = this.ligado ? 0.5 : 0;
+  }
+  return this.ligado;
+};
+
+/// Batida: ruído filtrado com envelope curto.
+Som.prototype.pancada = function (freq, duracao, ganho, q) {
+  if (!this.ctx || !this.ligado) return;
+  const t = this.ctx.currentTime;
+  const fonte = this.ctx.createBufferSource();
+  fonte.buffer = this.bufferRuido;
+  fonte.loop = true;
+  fonte.playbackRate.value = 0.8 + Math.random() * 0.4;
+
+  const filtro = this.ctx.createBiquadFilter();
+  filtro.type = 'bandpass';
+  filtro.frequency.value = freq;
+  filtro.Q.value = q === undefined ? 3 : q;
+
+  const g = this.ctx.createGain();
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(ganho, t + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.0008, t + duracao);
+
+  fonte.connect(filtro); filtro.connect(g); g.connect(this.mestre);
+  fonte.start(t);
+  fonte.stop(t + duracao + 0.02);
+};
+
+/// Corpo: tom que cai. `de` e `para` em Hz.
+Som.prototype.tom = function (de, para, duracao, ganho, forma) {
+  if (!this.ctx || !this.ligado) return;
+  const t = this.ctx.currentTime;
+  const o = this.ctx.createOscillator();
+  o.type = forma || 'triangle';
+  o.frequency.setValueAtTime(de, t);
+  o.frequency.exponentialRampToValueAtTime(Math.max(20, para), t + duracao);
+
+  const g = this.ctx.createGain();
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(ganho, t + 0.006);
+  g.gain.exponentialRampToValueAtTime(0.0008, t + duracao);
+
+  o.connect(g); g.connect(this.mestre);
+  o.start(t);
+  o.stop(t + duracao + 0.02);
+};
+
+/// Sequência de notas, para as fanfarras.
+Som.prototype.arpejo = function (notas, passo, duracao, ganho, forma) {
+  if (!this.ctx || !this.ligado) return;
+  const t0 = this.ctx.currentTime;
+  for (let i = 0; i < notas.length; i++) {
+    const o = this.ctx.createOscillator();
+    o.type = forma || 'square';
+    o.frequency.value = notas[i];
+    const g = this.ctx.createGain();
+    const t = t0 + i * passo;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(ganho, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + duracao);
+    o.connect(g); g.connect(this.mestre);
+    o.start(t);
+    o.stop(t + duracao + 0.02);
+  }
+};
+
+/// Traduz um evento do jogo em som. O jogo não sabe nada de áudio: manda o
+/// evento e este arquivo decide o que isso soa.
+Som.prototype.evento = function (e) {
+  if (!this.ctx || !this.ligado) return;
+  const forca = e.forca || 0;
+
+  switch (e.tipo) {
+    case 'lancamento':
+      this.tom(160, 70, 0.22, 0.16, 'sawtooth');
+      this.pancada(900, 0.14, 0.12);
+      break;
+
+    case 'cogumelo':
+      // O "pop". Tom agudo caindo rápido, com a batida por cima.
+      this.tom(720 + Math.random() * 180, 190, 0.13, 0.20, 'square');
+      this.pancada(2400, 0.07, 0.16, 5);
+      break;
+
+    case 'sling':
+      this.tom(430, 150, 0.09, 0.16, 'sawtooth');
+      this.pancada(1700, 0.06, 0.13, 4);
+      break;
+
+    case 'alvo':
+      this.tom(880 + e.indice * 110, 620, 0.10, 0.15, 'triangle');
+      this.pancada(3200, 0.05, 0.10, 6);
+      break;
+
+    case 'banco_completo':
+      this.arpejo([523, 659, 784, 1047], 0.06, 0.20, 0.13);
+      break;
+
+    case 'rolote':
+      this.tom(1320, 1320, 0.07, 0.10, 'sine');
+      break;
+
+    case 'rolote_completo':
+      this.arpejo([659, 784, 988, 1319, 1568], 0.07, 0.26, 0.13);
+      break;
+
+    case 'buraco':
+      this.tom(300, 900, 0.26, 0.13, 'sine');
+      break;
+
+    case 'missao_inicio':
+      this.arpejo([392, 523, 659], 0.10, 0.30, 0.12, 'triangle');
+      break;
+
+    case 'missao_fim':
+      if (e.sucesso) this.arpejo([523, 659, 784, 1047, 1319], 0.08, 0.32, 0.14);
+      else this.arpejo([392, 349, 294], 0.11, 0.28, 0.10, 'sawtooth');
+      break;
+
+    case 'multibola':
+      this.arpejo([262, 330, 392, 523, 659, 784], 0.05, 0.35, 0.13);
+      break;
+
+    case 'dreno':
+      this.tom(220, 55, 0.5, 0.14, 'sawtooth');
+      break;
+
+    case 'fim':
+      this.arpejo([392, 330, 262, 196], 0.16, 0.5, 0.14, 'triangle');
+      break;
+
+    case 'empurrao':
+      this.pancada(140, 0.16, 0.16, 1.2);
+      break;
+
+    case 'parede': {
+      // A bola bate em parede o tempo todo. Sem um limite de taxa isto vira
+      // um zumbido contínuo, e o som deixa de informar qualquer coisa.
+      const agora = this.ctx.currentTime;
+      if (agora - this.ultimoParede < 0.045) return;
+      this.ultimoParede = agora;
+      const g = Math.min(0.10, forca / 14000);
+      this.pancada(300 + Math.random() * 500, 0.05, g, 1.6);
+      break;
+    }
+  }
+};
+
+if (typeof window !== 'undefined') window.SomPinball = { Som: Som };
+
+</script>
+<script>
+// ===== jogo.js =====
+//  jogo.js — Órbita 294
+//
+//  Amarra tudo: laço de tempo, toque, teclado, e a tradução de evento do jogo
+//  em som e em efeito de tela.
+//
+//  Duas decisões que valem explicação:
+//
+//  1. O laço é de PASSO FIXO (120 Hz), com acumulador. Se a física andasse com
+//     o dt do navegador, um quadro engasgado de 100 ms faria a bola pular
+//     260 px — atravessando parede, flipper e o que mais estivesse na frente.
+//     E o pior: o jogo se comportaria diferente em telas de 60 e de 120 Hz.
+//     Passo fixo é o que faz a medição do Node valer para o navegador.
+//
+//  2. O toque é dividido pela METADE DA TELA, não por botões desenhados. No
+//     celular o polegar não acha um botão de 40 px sem olhar, e olhar para o
+//     botão é não olhar para a bola.
+
+'use strict';
+
+(function () {
+  const F = window.Fisica;
+  const M = window.MesaPinball;
+  const D = window.DesenhoPinball;
+
+  const PASSO = 1 / 120;
+  const canvas = document.getElementById('mesa');
+  const desenho = new D.Desenho(canvas);
+  const efeitos = new D.Efeitos();
+  const som = new window.SomPinball.Som();
+
+  let jogo = new M.Jogo({ aoEvento: aoEvento });
+  let acumulado = 0;
+  let ultimo = 0;
+  let pausado = false;
+
+  // -------------------------------------------------------------------------
+  // Eventos do jogo -> som e tela
+  // -------------------------------------------------------------------------
+
+  // Quantos eventos de cada tipo já aconteceram. É por onde o render confere
+  // que o navegador está jogando a mesma partida que o Node mediu — e o mesmo
+  // contador diz, de graça, se algum evento parou de chegar ao som.
+  const contagem = {};
+
+  function aoEvento(e) {
+    contagem[e.tipo] = (contagem[e.tipo] || 0) + 1;
+    som.evento(e);
+    switch (e.tipo) {
+      case 'cogumelo':
+        efeitos.faisca(e.x, e.y, 'rgba(255,200,110,ALFA)', e.forca);
+        efeitos.numero(e.x, e.y - 20, '+' + (M.PONTOS.cogumelo * jogo.multiplicador),
+                       'rgba(255,207,92,ALFA)');
+        efeitos.sacudir(1.2);
+        break;
+      case 'sling':
+        efeitos.sacudir(1.6);
+        break;
+      case 'alvo':
+        efeitos.faisca(68, 362 + e.indice * 30, 'rgba(77,226,192,ALFA)', 200);
+        break;
+      case 'banco_completo':
+      case 'rolote_completo':
+      case 'multibola':
+        efeitos.sacudir(6);
+        break;
+      case 'buraco':
+        efeitos.faisca(jogo.mesa.buraco.x, jogo.mesa.buraco.y,
+                       'rgba(160,107,255,ALFA)', 300);
+        break;
+      case 'dreno':
+        efeitos.sacudir(3);
+        break;
+      case 'parede':
+        if (e.forca > 900) efeitos.sacudir(1);
+        break;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Laço
+  // -------------------------------------------------------------------------
+
+  function laco(agora) {
+    requestAnimationFrame(laco);
+    if (!ultimo) { ultimo = agora; return; }
+    let dt = (agora - ultimo) / 1000;
+    ultimo = agora;
+    // Teto no dt: voltar de uma aba em segundo plano traz "dt" de minutos, e
+    // sem o teto o jogo simularia todos eles de uma vez.
+    if (dt > 0.25) dt = 0.25;
+
+    if (!pausado) {
+      acumulado += dt;
+      let voltas = 0;
+      while (acumulado >= PASSO && voltas < 40) {
+        jogo.passo(PASSO);
+        acumulado -= PASSO;
+        voltas++;
+      }
+      efeitos.passo(dt);
+    }
+    desenho.quadro(jogo, efeitos, dt);
+  }
+
+  // -------------------------------------------------------------------------
+  // Comandos
+  // -------------------------------------------------------------------------
+
+  function flipper(lado, acionado) {
+    jogo.acionarFlipper(lado, acionado);
+  }
+
+  function lancar(segurando) {
+    if (jogo.estado !== 'lancamento') return;
+    if (segurando) jogo.carregarLancador();
+    else jogo.soltarLancador();
+  }
+
+  function reiniciarSePrecisa() {
+    if (jogo.estado === 'fim') {
+      jogo = new M.Jogo({ aoEvento: aoEvento });
+      return true;
+    }
+    return false;
+  }
+
+  // -------------------------------------------------------------------------
+  // Toque
+  //
+  // Cada dedo é rastreado pelo identificador, porque os dois flippers podem
+  // estar apertados ao mesmo tempo e soltar um não pode soltar o outro. Foi o
+  // primeiro erro óbvio da versão de teste: com `touchend` genérico, tirar a
+  // mão direita derrubava o flipper esquerdo no meio da jogada.
+  // -------------------------------------------------------------------------
+
+  const dedos = new Map();      // identificador -> 'esq' | 'dir'
+
+  function ladoDoToque(t) {
+    const r = canvas.getBoundingClientRect();
+    return (t.clientX - r.left) < r.width / 2 ? 'esq' : 'dir';
+  }
+
+  function aoTocar(ev) {
+    ev.preventDefault();
+    som.acordar();
+    if (reiniciarSePrecisa()) return;
+
+    for (const t of ev.changedTouches) {
+      const lado = ladoDoToque(t);
+      dedos.set(t.identifier, lado);
+      if (jogo.estado === 'lancamento') lancar(true);
+      else flipper(lado, true);
+    }
+  }
+
+  function aoSoltar(ev) {
+    ev.preventDefault();
+    for (const t of ev.changedTouches) {
+      const lado = dedos.get(t.identifier);
+      dedos.delete(t.identifier);
+      if (jogo.estado === 'lancamento') { lancar(false); continue; }
+      if (!lado) continue;
+      // Só solta o flipper se NENHUM outro dedo ainda o segura.
+      let aindaSegura = false;
+      for (const l of dedos.values()) if (l === lado) aindaSegura = true;
+      if (!aindaSegura) flipper(lado, false);
+    }
+  }
+
+  canvas.addEventListener('touchstart', aoTocar, { passive: false });
+  canvas.addEventListener('touchend', aoSoltar, { passive: false });
+  canvas.addEventListener('touchcancel', aoSoltar, { passive: false });
+
+  // Mouse, para quem estiver no computador sem teclado.
+  canvas.addEventListener('mousedown', function (ev) {
+    som.acordar();
+    if (reiniciarSePrecisa()) return;
+    const r = canvas.getBoundingClientRect();
+    const lado = (ev.clientX - r.left) < r.width / 2 ? 'esq' : 'dir';
+    if (jogo.estado === 'lancamento') lancar(true); else flipper(lado, true);
+  });
+  window.addEventListener('mouseup', function () {
+    if (jogo.estado === 'lancamento') lancar(false);
+    flipper('esq', false);
+    flipper('dir', false);
+  });
+
+  // -------------------------------------------------------------------------
+  // Teclado
+  // -------------------------------------------------------------------------
+
+  const TECLAS = {
+    ArrowLeft: 'esq', KeyZ: 'esq', KeyA: 'esq',
+    ArrowRight: 'dir', Slash: 'dir', KeyL: 'dir',
+  };
+
+  window.addEventListener('keydown', function (ev) {
+    som.acordar();
+    if (ev.repeat) return;
+    if (ev.code === 'Space' || ev.code === 'ArrowDown') {
+      ev.preventDefault();
+      if (reiniciarSePrecisa()) return;
+      lancar(true);
+      return;
+    }
+    if (ev.code === 'KeyP') { pausado = !pausado; return; }
+    if (ev.code === 'KeyM') { som.alternar(); return; }
+    if (ev.code === 'KeyX') { jogo.empurrar(0); efeitos.sacudir(7); return; }
+    if (ev.code === 'KeyC') { jogo.empurrar(-1); efeitos.sacudir(7); return; }
+    if (ev.code === 'KeyV') { jogo.empurrar(1); efeitos.sacudir(7); return; }
+    const lado = TECLAS[ev.code];
+    if (lado) { ev.preventDefault(); flipper(lado, true); }
+  });
+
+  window.addEventListener('keyup', function (ev) {
+    if (ev.code === 'Space' || ev.code === 'ArrowDown') { lancar(false); return; }
+    const lado = TECLAS[ev.code];
+    if (lado) flipper(lado, false);
+  });
+
+  // Sacudir o aparelho empurra a mesa, como dar um tranco na máquina.
+  if (window.DeviceMotionEvent) {
+    let ultimoTranco = 0;
+    window.addEventListener('devicemotion', function (ev) {
+      const a = ev.accelerationIncludingGravity;
+      if (!a) return;
+      const forca = Math.abs(a.x || 0) + Math.abs(a.y || 0);
+      const agora = performance.now();
+      if (forca > 28 && agora - ultimoTranco > 700) {
+        ultimoTranco = agora;
+        jogo.empurrar((a.x || 0) > 0 ? -1 : 1);
+        efeitos.sacudir(7);
+      }
+    });
+  }
+
+  // Impede o "puxar para atualizar" e o zoom por duplo toque na área do jogo.
+  document.body.addEventListener('touchmove', function (ev) {
+    ev.preventDefault();
+  }, { passive: false });
+
+  // Alça para o mundo de fora. Não é depuração esquecida: é por aqui que
+  // Tools/render_pinball.js confere que a partida no navegador se comporta
+  // como a partida medida no Node — pontuação subindo, bola trocando, estado
+  // andando. Sem isto o render só saberia dizer que a tela desenhou.
+  window.Orbita294 = {
+    get jogo() { return jogo; },
+    contagem: contagem,
+    som: som,
+    desenho: desenho,
+    efeitos: efeitos,
+    flipper: flipper,
+    lancar: lancar,
+  };
+
+  requestAnimationFrame(laco);
+})();
+
+</script>
+</body>
+</html>

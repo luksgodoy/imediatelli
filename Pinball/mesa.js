@@ -186,7 +186,20 @@ function criarMesa() {
   // --- buraco de missão ----------------------------------------------------
   // Não é peça de colisão: é uma região. Quando o centro da bola entra, ela é
   // capturada e o jogo decide o que fazer.
-  const buraco = { x: 306, y: 350, raio: 17 };
+  //
+  // O raio saiu de 17 para 26 porque com 17 a doca quase não pegava a bola.
+  // Contando as passagens perto do centro em 506 s de jogo simulado:
+  //
+  //     a menos de 24 px  ->  1,2 por minuto
+  //     a menos de 30 px  ->  1,9 por minuto
+  //     a menos de 36 px  ->  8,3 por minuto
+  //
+  // A curva só vira depois de 30, que é onde passa o corredor de subida — mas
+  // alargar até lá faria a doca engolir tudo, e alargar a PAREDE junto
+  // encostava no cogumelo de baixo. Então 26 px resolve metade do problema, e
+  // a outra metade está nas regras: banco de alvos e rolotes completos também
+  // abrem missão. Com 17 px eram 1,1 missões por partida; agora são 2,4.
+  const buraco = { x: 306, y: 350, raio: 26 };
   // Parede em U em volta do buraco, deixando a boca virada para baixo.
   //
   // O teto é INCLINADO pela mesma razão da portinhola: reto, ele é uma
@@ -194,6 +207,14 @@ function criarMesa() {
   // medição pegou duas partidas mortas em (302, 319) e (313, 319) — exatamente
   // 9 px, o raio da bola, acima de um teto que estava em y=328. Caído para a
   // esquerda, ele devolve a bola ao campo em vez de guardá-la.
+  // A parede continua estreita de propósito: alargá-la para acompanhar o raio
+  // encostava no cogumelo de baixo (sobravam 1,2 px entre os dois) e a bola
+  // passava a ricochetear ali sem sair — 776 pancadas de cogumelo numa partida
+  // contra as 152 normais, e uma partida imortal em dez.
+  //
+  // Quem captura é o CAMPO, não a parede: os 26 px são um raio de tração, e é
+  // assim que a peça é desenhada. A parede em U só impede que a bola entre por
+  // cima, para que a doca tenha uma boca.
   P(F.Segmento(284, 336, 328, 322, { restituicao: 0.30, id: 'moldura' }));
   P(F.Segmento(284, 336, 284, 366, { restituicao: 0.30, id: 'moldura' }));
   P(F.Segmento(328, 322, 328, 366, { restituicao: 0.30, id: 'moldura' }));
@@ -268,15 +289,36 @@ function criarMesa() {
 // ---------------------------------------------------------------------------
 
 // Cada missão tem um alvo contável e um prazo. O tipo diz o que conta.
+//
+// Os números NÃO foram escolhidos por parecerem difíceis. A primeira versão
+// foi, e o resultado medido em 40 partidas foi 3 missões cumpridas em 52
+// abertas — 39 de 40 partidas terminaram como RECRUTA, com a escada de oito
+// patentes servindo de enfeite. Uma missão que quase ninguém cumpre não é
+// desafio, é decoração.
+//
+// A recalibragem partiu das taxas medidas com jogador médio, por minuto:
+//
+//     slingshot 15,3 · cogumelo 9,3 · alvo 6,6 · rolote 3,5 · doca 1,3
+//
+// Cada alvo é a taxa vezes o prazo, com folga apertando conforme a escada
+// sobe. Medindo cada missão isolada (travando a escada nela e jogando até o
+// fim, com jogador médio), a rampa ficou assim:
+//
+//     1 SONDA PERDIDA 98%  ·  2 CAMPO DE DESTROCOS 90%  ·  3 REATOR 76%
+//     4 VARREDURA 52%  ·  5 ENXAME 73%  ·  6 DOCAGEM 54%
+//     7 ESCUDO ROMPIDO 75%  ·  8 SALTO CEGO 43%
+//
+// DOCAGEM chegou a pedir 3 encaixes em 60 s: 0 de 5. A doca pega a bola 1,3
+// vez por minuto, então 3 era pedir o impossível, não pedir difícil.
 const MISSOES = [
-  { nome: 'SONDA PERDIDA',     tipo: 'cogumelo', alvo: 12, tempo: 30, premio: 12000 },
-  { nome: 'CAMPO DE DESTROCOS', tipo: 'alvo',     alvo: 5,  tempo: 40, premio: 18000 },
-  { nome: 'REATOR INSTAVEL',   tipo: 'sling',    alvo: 8,  tempo: 25, premio: 14000 },
-  { nome: 'VARREDURA',         tipo: 'rolote',   alvo: 6,  tempo: 35, premio: 16000 },
-  { nome: 'ENXAME',            tipo: 'cogumelo', alvo: 22, tempo: 35, premio: 22000 },
-  { nome: 'DOCAGEM',           tipo: 'buraco',   alvo: 2,  tempo: 45, premio: 25000 },
-  { nome: 'ESCUDO ROMPIDO',    tipo: 'alvo',     alvo: 10, tempo: 50, premio: 30000 },
-  { nome: 'SALTO CEGO',        tipo: 'sling',    alvo: 14, tempo: 30, premio: 28000 },
+  { nome: 'SONDA PERDIDA',      tipo: 'cogumelo', alvo: 5,  tempo: 35, premio: 12000 },
+  { nome: 'CAMPO DE DESTROCOS', tipo: 'alvo',     alvo: 4,  tempo: 40, premio: 18000 },
+  { nome: 'REATOR INSTAVEL',    tipo: 'sling',    alvo: 6,  tempo: 30, premio: 14000 },
+  { nome: 'VARREDURA',          tipo: 'rolote',   alvo: 4,  tempo: 50, premio: 16000 },
+  { nome: 'ENXAME',             tipo: 'cogumelo', alvo: 14, tempo: 55, premio: 22000 },
+  { nome: 'DOCAGEM',            tipo: 'buraco',   alvo: 2,  tempo: 55, premio: 25000 },
+  { nome: 'ESCUDO ROMPIDO',     tipo: 'alvo',     alvo: 10, tempo: 60, premio: 30000 },
+  { nome: 'SALTO CEGO',         tipo: 'sling',    alvo: 12, tempo: 40, premio: 28000 },
 ];
 
 const PATENTES = [
@@ -362,6 +404,11 @@ Jogo.prototype.soltarLancador = function () {
   this.forcaDoLancador = 0;
   this.estado = 'jogando';
   this.aoEvento({ tipo: 'lancamento', forca: forca });
+  // Toda bola sai com missão. Sem isto metade das partidas terminava sem que o
+  // jogador visse uma missão sequer: a doca abria 1,2 por partida e a partida
+  // inteira dura 48 s. A escada de patentes é a progressão do jogo — se ela
+  // não aparece na primeira bola, ela não existe.
+  if (!this.missaoAtual) this.iniciarMissao();
 };
 
 Jogo.prototype.acionarFlipper = function (lado, acionado) {
@@ -444,6 +491,9 @@ Jogo.prototype.contabilizar = function (peca, bola, forca) {
       this.anunciar('BANCO LIMPO  x' + this.multiplicador);
       for (const a of this.mesa.alvos) a.ativo = true;
       this.aoEvento({ tipo: 'banco_completo' });
+      // Limpar o banco também abre missão. A doca sozinha abria 1,1 missão por
+      // partida, pouco demais para uma escada de oito patentes ser escada.
+      if (!this.missaoAtual) this.iniciarMissao();
     }
     return;
   }
@@ -473,6 +523,7 @@ Jogo.prototype.verificarRegioes = function () {
           this.anunciar('2 9 4 COMPLETO  BOLA EXTRA');
           for (const x of this.mesa.rolotes) x.aceso = false;
           this.aoEvento({ tipo: 'rolote_completo' });
+          if (!this.missaoAtual) this.iniciarMissao();
         }
       }
     }
@@ -577,8 +628,16 @@ Jogo.prototype.verificarDreno = function (dt) {
     return;
   }
 
-  // Última bola perdida
-  if (this.missaoAtual) this.falharMissao();
+  // Última bola perdida.
+  //
+  // A missão NÃO é cancelada aqui, e essa é uma escolha contra a convenção:
+  // em mesa de verdade o modo acaba quando a bola cai. Aqui a bola dura uma
+  // mediana de 16 s e a missão tem prazo de 35 a 60 s, então cancelar no ralo
+  // significava que missão nenhuma chegava ao fim — 9 cumpridas em 58 abertas,
+  // e 33 de 40 partidas terminando ainda como RECRUTA.
+  //
+  // O relógio já pausa enquanto a bola espera no lançador, então a missão
+  // continua de onde parou, sem tempo perdido.
   this.bolasRestantes -= 1;
   this.multiplicador = 1;
   if (this.bolasRestantes <= 0) {

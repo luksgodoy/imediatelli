@@ -206,3 +206,23 @@ xcodebuild -scheme Batutelli -destination 'generic/platform=iOS' \
 O que ainda **não** foi verificado é o comportamento em execução — se o áudio
 sai como pretendido, se o andamento se mantém, se há estalo. Compilar responde
 por tipos, não por som.
+
+---
+
+## Também neste repositório: Órbita 294
+
+<img src="docs/pinball-jogo.png" width="200" align="right" alt="Órbita 294">
+
+Um pinball de mesa única, para tocar no celular com os dois polegares. HTML
+puro, arquivo único, sem dependência nenhuma —
+[`docs/orbita294.html`](docs/orbita294.html) abre e joga.
+
+A física fica num `.js` sem DOM justamente para poder rodar no Node e ser
+medida: num pinball o que quebra não é a compilação, é a bola atravessar a
+parede ou morar num canto. `Tools/testar_pinball.js` joga partidas inteiras com
+um jogador simulado e mede o resultado — foi ele quem achou a portinhola que
+virava prateleira (92% do tempo de jogo parado no mesmo ponto) e o arco que
+teleportava a bola para fora da calha do lançador.
+
+O passo a passo, os números e o que cada medição achou estão em
+[`Pinball/LEIAME.md`](Pinball/LEIAME.md).

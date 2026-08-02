@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05070f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Órbita 294</title>
+<style>
+  /* A tela toda é a mesa. O canvas tem tamanho lógico fixo (400 × 876) e é
+     esticado por CSS mantendo a proporção — assim nada aqui dentro precisa
+     saber o tamanho do aparelho, e a física roda sempre nas mesmas unidades. */
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #04060d;
+    overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  #tudo {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+             env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  #mesa {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto; height: 100%;
+    aspect-ratio: 400 / 876;
+    touch-action: none;
+    image-rendering: auto;
+  }
+  #ajuda {
+    position: fixed;
+    left: 50%; bottom: 10px;
+    transform: translateX(-50%);
+    color: #3d557f;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-align: center;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  @media (pointer: coarse) { #ajuda { display: none; } }
+</style>
+</head>
+<body>
+<div id="tudo">
+  <canvas id="mesa"></canvas>
+</div>
+<div id="ajuda">
+  ← →  flippers   ·   ESPAÇO  lançar   ·   C X V  tranco   ·   M  som   ·   P  pausa
+</div>
+
+<script src="fisica.js"></script>
+<script src="mesa.js"></script>
+<script src="desenho.js"></script>
+<script src="som.js"></script>
+<script src="jogo.js"></script>
+</body>
+</html>

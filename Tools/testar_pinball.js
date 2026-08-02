@@ -368,6 +368,66 @@ function teste6_partida() {
   ok((eventos.dreno || 0) >= 30, `toda bola acaba drenando (${eventos.dreno || 0} drenos)`);
 }
 
+function teste6b_missoes() {
+  console.log('\n6b. As missoes sao cumpriveis, e nao de graca');
+
+  // Uma escada de oito patentes so e escada se as missoes forem cumpridas de
+  // vez em quando. A primeira versao pedia 12 pancadas de cogumelo em 30 s
+  // (a taxa medida e 9,3 por minuto) e cancelava a missao a cada bola perdida:
+  // 9 cumpridas em 58 abertas, 33 de 40 partidas terminando como RECRUTA.
+  //
+  // Este teste mede o que aquela versao teria reprovado.
+  const aleatorio = rnd(31337);
+  let abertas = 0, cumpridas = 0, partidas = 0;
+  const patentes = {};
+
+  for (let partida = 0; partida < 24; partida++) {
+    partidas++;
+    const jogo = new M.Jogo({ aoEvento: function (e) {
+      if (e.tipo === 'missao_inicio') abertas++;
+      if (e.tipo === 'missao_fim' && e.sucesso) cumpridas++;
+    } });
+    let quadros = 0, fila = [];
+    while (jogo.estado !== 'fim' && quadros < 120 * 400) {
+      if (jogo.estado === 'lancamento') {
+        jogo.carregarLancador();
+        jogo.forcaDoLancador = 0.6 + aleatorio() * 0.4;
+        jogo.soltarLancador();
+      }
+      const b = jogo.bolas.find(function (x) { return x.viva && !x.presa; });
+      if (b && b.p.y > 600 && b.p.y < 676 && b.v.y > 0 && aleatorio() < 0.5) {
+        fila.push({ em: quadros + Math.round(0.09 * 120 * (0.6 + aleatorio() * 0.8)),
+                    lado: b.p.x < 200 ? 'esq' : 'dir', acerta: aleatorio() > 0.15 });
+      }
+      let esq = false, dir = false;
+      fila = fila.filter(function (a) {
+        if (quadros >= a.em && quadros < a.em + 10 && a.acerta) {
+          if (a.lado === 'esq') esq = true; else dir = true;
+        }
+        return quadros < a.em + 10;
+      });
+      jogo.acionarFlipper('esq', esq);
+      jogo.acionarFlipper('dir', dir);
+      jogo.passo(DT);
+      quadros++;
+    }
+    patentes[jogo.patente()] = (patentes[jogo.patente()] || 0) + 1;
+  }
+
+  const taxa = 100 * cumpridas / Math.max(1, abertas);
+  const porPartida = abertas / partidas;
+  console.log(`         ${abertas} missoes em ${partidas} partidas ` +
+              `(${porPartida.toFixed(1)} por partida), ${cumpridas} cumpridas ` +
+              `(${taxa.toFixed(0)}%)`);
+  console.log('         patente no fim:', JSON.stringify(patentes));
+
+  ok(porPartida >= 1.5, `toda partida ve missao (${porPartida.toFixed(1)} por partida)`);
+  ok(taxa > 35 && taxa < 85,
+     `a missao e cumprivel sem ser de graca (${taxa.toFixed(0)}% cumpridas)`);
+  ok((patentes.RECRUTA || 0) < partidas * 0.5,
+     `a escada de patentes anda (${patentes.RECRUTA || 0}/${partidas} pararam em RECRUTA)`);
+}
+
 function teste7_regras() {
   console.log('\n7. As regras se comportam');
   const jogo = new M.Jogo({});
@@ -447,6 +507,7 @@ teste3_semTravar();
 teste4_flipper();
 teste5_portinhola();
 teste6_partida();
+teste6b_missoes();
 teste7_regras();
 teste8_estabilidade();
 
